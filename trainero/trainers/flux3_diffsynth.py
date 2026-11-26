@@ -243,6 +243,7 @@ def render_samples(pipe, cfg: dict, cache_dir: Path, epoch: int, device) -> None
     pipe.dit.eval()
     try:
         for idx, s in enumerate(cfg["samples"]):
+            started = time.time()
             ctrl = None
             width, height = s["width"], s["height"]
             if s.get("ctrl_img"):
@@ -269,6 +270,7 @@ def render_samples(pipe, cfg: dict, cache_dir: Path, epoch: int, device) -> None
                                     H=height // PATCH, W=width // PATCH)
                 image = pipe.vae_output_to_image(pipe.vae.decode(latents))
             image.save(out_dir / sample_name(cfg["output_name"], epoch, idx))
+            print(f"sample {idx + 1}/{len(cfg['samples'])}: {time.time() - started:.1f}s/it", flush=True)
     finally:
         pipe.scheduler.set_timesteps(1000, training=True)
         pipe.dit.train()
