@@ -79,12 +79,6 @@ class TestPresets(unittest.TestCase):
         self.assertNotIn("wan-22", keys)
         self.assertNotIn("anima", keys)
 
-    def test_style_rush_schedule_is_fixed(self):
-        from trainero.presets import STYLE_RUSH_SCHEDULE
-
-        self.assertEqual(STYLE_RUSH_SCHEDULE,
-                         {"num_repeats": 2, "epochs": 5, "save_every_n_epochs": 1})
-
     def test_sample_prompt_is_prose(self):
         from trainero.presets import SAMPLE_PROMPT
 

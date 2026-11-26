@@ -314,8 +314,8 @@ Não desfaça sem entender o porquê:
   over-engineering em trainer. Os únicos knobs ficam no painel "Ajustes finos" e
   entram como override por cima.
 - **Epochs, não steps.** Preferência explícita dele.
-- **Style Rush tem schedule fixo** (`STYLE_RUSH_SCHEDULE`, 5 epochs, repeats 1):
-  ele cancela quando os samples ficam bons.
+- **Style Rush conta os três datasets** (`suggest_schedule` sobre estilo + conversão +
+  lado a lado): ele cancela quando os samples ficam bons.
 - **Sem checkbox de conversão ComfyUI.** LoRAs do musubi carregam direto no
   ComfyUI (`model_lora_keys_unet` mapeia `lora_unet_<chave achatada>` de forma
   genérica); só o Anima do sd-scripts precisa converter, e isso está declarado

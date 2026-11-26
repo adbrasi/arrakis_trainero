@@ -35,8 +35,8 @@ class TestForkCopies(unittest.TestCase):
         (src / "dataset_convert" / "slot_00.png").write_bytes(b"\x89PNGp")
         (src / "dataset_convert" / ".style_rush.json").write_text(
             json.dumps({"slots": {"slot_00": {"status": "ok"}}}))
-        (src / "dataset_restore").mkdir(parents=True)
-        (src / "dataset_restore" / "restore_000.png").write_bytes(b"\x89PNGr")
+        (src / "dataset_sbs").mkdir(parents=True)
+        (src / "dataset_sbs" / "sbs_000.png").write_bytes(b"\x89PNGs")
         (src / "cache").mkdir()
         (src / "cache" / "a_qwen.safetensors").write_bytes(b"latents")
         (src / "output").mkdir()
@@ -45,8 +45,9 @@ class TestForkCopies(unittest.TestCase):
         return src
 
     def test_the_dataset_and_the_paid_pairs_come_along(self):
-        """The conversion pairs are dollars already spent and the restore pairs
-        are derived from the same images — neither depends on the model."""
+        """The conversion pairs are dollars already spent and do not depend on
+        the model. The side-by-side set is rebuilt from them on every run, so
+        it is not copied."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             src, dst = self._src(root), root / "destino"
@@ -54,7 +55,8 @@ class TestForkCopies(unittest.TestCase):
 
             self.assertEqual(copied["dataset"], 3)
             self.assertEqual(copied["dataset_convert"], 1)
-            self.assertEqual(copied["dataset_restore"], 1)
+            self.assertNotIn("dataset_sbs", copied)
+            self.assertFalse((dst / "dataset_sbs").exists())
             self.assertTrue((dst / "dataset" / "a.txt").exists())
             self.assertTrue((dst / "dataset_convert" / ".style_rush.json").exists())
 

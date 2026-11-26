@@ -1,4 +1,4 @@
-"""Unit tests for the OpenRouter Images API client (payload shape only, no network)."""
+"""Unit tests for the OpenRouter Images API client (no network)."""
 
 import base64
 import sys
@@ -7,33 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from trainero.imagegen import (MODEL, RefusedError, RetriableError, aspect_ratio_for,
-                               build_payload, classify_http_error, decode_first_image)
-
-
-class TestAspectRatio(unittest.TestCase):
-    def test_square(self):
-        self.assertEqual(aspect_ratio_for(1024, 1024), "1:1")
-        self.assertEqual(aspect_ratio_for(900, 910), "1:1")
-
-    def test_landscape_and_portrait(self):
-        self.assertEqual(aspect_ratio_for(1536, 1024), "3:2")
-        self.assertEqual(aspect_ratio_for(1024, 1536), "2:3")
-        self.assertEqual(aspect_ratio_for(1920, 1080), "16:9")
-        self.assertEqual(aspect_ratio_for(1080, 1920), "9:16")
-        self.assertEqual(aspect_ratio_for(1024, 768), "4:3")
-        self.assertEqual(aspect_ratio_for(768, 1024), "3:4")
-
-    def test_ultrawide_uses_the_ratio_the_model_supports(self):
-        # 21:9 is accepted by gpt-image-2 — snapping these to 16:9 would crop
-        self.assertEqual(aspect_ratio_for(2560, 1080), "21:9")
-        self.assertEqual(aspect_ratio_for(3440, 1440), "21:9")
-
-    def test_beyond_the_widest_ratio_clamps_to_it(self):
-        self.assertEqual(aspect_ratio_for(5000, 1000), "21:9")
-
-    def test_zero_dimension_is_square(self):
-        self.assertEqual(aspect_ratio_for(0, 0), "1:1")
+from trainero.imagegen import (RefusedError, RetriableError, classify_http_error,
+                               decode_first_image)
 
 
 class TestReferenceDownscale(unittest.TestCase):
@@ -81,25 +56,6 @@ class TestReferenceDownscale(unittest.TestCase):
             url, _w, _h = to_data_url(p)
             sent = len(base64.b64decode(url.split(",", 1)[1]))
             self.assertLess(sent, p.stat().st_size)
-
-
-class TestPayload(unittest.TestCase):
-    def test_shape(self):
-        p = build_payload("make it manga", "data:image/png;base64,AAAA", "3:2")
-        self.assertEqual(p["model"], MODEL)
-        self.assertEqual(p["prompt"], "make it manga")
-        self.assertEqual(p["n"], 1)
-        self.assertEqual(p["quality"], "low")
-        self.assertEqual(p["moderation"], "low")
-        self.assertEqual(p["aspect_ratio"], "3:2")
-        self.assertEqual(p["input_references"],
-                         [{"type": "image_url",
-                           "image_url": {"url": "data:image/png;base64,AAAA"}}])
-
-    def test_never_sends_size_or_resolution(self):
-        p = build_payload("x", "data:image/png;base64,AAAA", "1:1")
-        self.assertNotIn("size", p)
-        self.assertNotIn("resolution", p)
 
 
 class TestDecode(unittest.TestCase):

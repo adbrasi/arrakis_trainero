@@ -117,8 +117,7 @@ async function loadProjects() {
   for (const p of usable) {
     const bits = [`${p.items} imgs`];
     if (p.trigger) bits.push(`"${p.trigger}"`);
-    const pairs = p.convert + p.restore;
-    if (pairs) bits.push(`${pairs} pares`);
+    if (p.convert) bits.push(`${p.convert} pares`);
     sel.appendChild(new Option(`${p.name} · ${bits.join(" · ")}`, p.slug));
   }
   if (usable.some((p) => p.slug === previous)) sel.value = previous;
@@ -197,6 +196,7 @@ function applyMode() {
   $("#trigger-help").textContent = m.triggerHelp;
   if (native && !$("#pair-list").children.length) addPair();
   if (state.status) renderDatasetStats();
+  $("#atlas-chip").hidden = !styleRush() || !state.status;
   fillAdvanced();
   renderModelAvailability();
   renderKind();
@@ -658,13 +658,13 @@ function selectModel(key) {
   $("#preset-line").textContent = m.recipes && state.mode === "lora"
     ? `${m.label} · ${m.engine} · lr ${t.learning_rate} · ${t.timestep_sampling} · receita automática pelo tipo`
     : `${m.label} · ${m.engine} · dim ${t.network_dim}/${t.network_alpha ?? "auto"} · lr ${t.learning_rate}`
-      + (styleRush() ? " · 5 epochs" : " · epochs automáticos");
+      + (styleRush() ? " · epochs pelo tamanho dos 3 datasets" : " · epochs automáticos");
   fillAdvanced();
   applyMode();
 }
 
 // ---------------------------------------------------------------- advanced
-const ADV_FIELDS = ["adv-net", "adv-dim", "adv-alpha", "adv-lr", "adv-epochs", "adv-repeats", "adv-save", "adv-ltx-res", "adv-convert-target", "adv-blocks-swap"];
+const ADV_FIELDS = ["adv-net", "adv-dim", "adv-alpha", "adv-lr", "adv-epochs", "adv-repeats", "adv-save", "adv-ltx-res", "adv-convert-target", "adv-convert-model", "adv-blocks-swap"];
 ADV_FIELDS.forEach((id) => {
   const el = document.getElementById(id);
   el?.addEventListener("change", () => state.advTouched.add(id));
@@ -678,9 +678,9 @@ function fillAdvanced() {
   $("#adv-foot").hidden = !state.model;
   if (!state.model) return;
   const m = state.presets.models[state.model];
-  // Style Rush trains on a fixed schedule; the suggested one belongs to the
-  // other modes and showing it here would describe a run that never happens
-  const sched = styleRush() ? state.presets?.style_rush_schedule
+  // Style Rush counts the conversion and side-by-side pairs too, so its
+  // schedule is its own; the plain one would describe a run that never happens
+  const sched = styleRush() ? state.status?.style_rush_schedules?.[state.model]
                             : state.status?.schedules?.[state.model];
   const net = $("#adv-net");
   if (net.dataset.model !== state.model) {
@@ -702,16 +702,35 @@ function fillAdvanced() {
   const isLtx = !!m.ltx;
   $("#adv-ltx-res-wrap").hidden = !isLtx;
   if (isLtx && !state.advTouched.has("adv-ltx-res")) $("#adv-ltx-res").value = m.ltx.resolution;
-  // Only Style Rush pays gpt-image-2, and only Style Rush writes captions from
-  // inside the training job — in every other mode both controls would describe
-  // a run that never happens.
+  // Only Style Rush pays for image conversion, and only Style Rush writes
+  // captions from inside the training job — in every other mode these controls
+  // would describe a run that never happens.
   const rush = styleRush();
   $("#adv-convert-target-wrap").hidden = !rush;
+  $("#adv-convert-model-wrap").hidden = !rush;
   $("#adv-redo-captions-wrap").hidden = !rush;
   if (rush && !state.advTouched.has("adv-convert-target")) {
-    $("#adv-convert-target").value = state.presets?.default_convert_target ?? 100;
+    $("#adv-convert-target").value = state.status?.default_convert_target ?? 100;
+  }
+  const cm = $("#adv-convert-model");
+  if (rush && !cm.options.length) {
+    for (const c of state.presets?.convert_models || []) cm.appendChild(new Option(c.label, c.key));
+    cm.value = state.presets?.default_convert_model || "";
+  }
+  refreshConvertCost();
+}
+
+// each model's price for the current target, inside its own option, so the
+// choice is made with the costs side by side
+function refreshConvertCost() {
+  const n = parseInt($("#adv-convert-target").value, 10) || 0;
+  const models = state.presets?.convert_models || [];
+  for (const opt of $("#adv-convert-model").options) {
+    const c = models.find((m) => m.key === opt.value);
+    if (c) opt.textContent = `${c.label} · ~$${(c.price * n).toFixed(2)}`;
   }
 }
+$("#adv-convert-target").addEventListener("input", refreshConvertCost);
 
 function collectOverrides() {
   const o = {
@@ -729,6 +748,7 @@ function collectOverrides() {
   if (touched.has("adv-save")) o.save_every_n_epochs = parseInt($("#adv-save").value, 10);
   if (touched.has("adv-ltx-res")) o.ltx_resolution = $("#adv-ltx-res").value.trim();
   if (touched.has("adv-convert-target")) o.convert_target = parseInt($("#adv-convert-target").value, 10);
+  if (touched.has("adv-convert-model")) o.convert_model = $("#adv-convert-model").value;
   // 0 is a real value here (swap nothing), so an untouched field must stay
   // absent rather than send a zero the preset never chose
   if (touched.has("adv-blocks-swap") && $("#adv-blocks-swap").value !== "") {
@@ -805,7 +825,10 @@ function refreshTrainButton() {
   }
   if (!state.model) blockers.push("escolha um modelo");
   else if (krea2Context() && s.recipe?.error && posItems()) blockers.push(s.recipe.error);
-  if (styleRush() && !s.openrouter) blockers.push("defina OPENROUTER_API_KEY no pod");
+  if (styleRush() && !s.atlas) blockers.push("defina ATLASCLOUD_API_KEY no pod");
+  // captions are only written when some are missing (or a redo was asked)
+  const needsCaptions = (s.dataset?.missing_captions || 0) > 0 || $("#adv-redo-captions").checked;
+  if (styleRush() && needsCaptions && !s.openrouter) blockers.push("defina OPENROUTER_API_KEY no pod");
   // the server refuses a train mid-upload; say so before the click, not after
   if (state.uploading) blockers.unshift("espere o upload terminar");
 
@@ -860,6 +883,11 @@ async function poll() {
   oc.hidden = false;
   oc.textContent = s.openrouter ? "OpenRouter ✓" : "OpenRouter —";
   oc.className = `readout ${s.openrouter ? "ok" : "bad"}`;
+  // the conversion key matters to Style Rush alone
+  const ac = $("#atlas-chip");
+  ac.hidden = !styleRush();
+  ac.textContent = s.atlas ? "Atlas ✓" : "Atlas —";
+  ac.className = `readout ${s.atlas ? "ok" : "bad"}`;
 
   renderJob(s.job);
   if (!state.uploading) {

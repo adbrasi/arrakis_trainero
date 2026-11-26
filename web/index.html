@@ -23,6 +23,7 @@
     <span class="readout" id="gpu-chip" hidden></span>
     <span class="readout" id="hf-chip" hidden></span>
     <span class="readout" id="or-chip" hidden></span>
+    <span class="readout" id="atlas-chip" hidden></span>
     <span class="readout state"><span id="status-dot" class="dot"></span><span id="status-text">carregando</span></span>
     <button class="readout power" id="btn-shutdown" title="Encerra o servidor e libera a porta 8090">Desligar</button>
   </div>
@@ -112,8 +113,9 @@
     <div class="content">
 
       <p class="mode-note rush-note m-rush">
-        Mande só as suas imagens. O treino escreve as captions, gera 50 pares de conversão
-        com o GPT Image (até <b class="cost">$0,71</b>) e treina os dois datasets juntos.
+        Mande só as suas imagens. O treino escreve as captions, redesenha as imagens em outros
+        estilos no Atlas Cloud (modelo e custo no ⚙), monta os pares lado a lado e treina os
+        três datasets juntos.
       </p>
 
       <div id="dataset-panels">
@@ -240,6 +242,7 @@
           <label class="field" id="adv-ltx-res-wrap" hidden><span class="label">Resolução LTX</span><input type="text" id="adv-ltx-res" placeholder="768x512x81"></label>
           <label class="field"><span class="label">Blocks to swap</span><input type="number" id="adv-blocks-swap" min="0" placeholder="do preset"></label>
           <label class="field" id="adv-convert-target-wrap" hidden><span class="label">Imagens para conversão</span><input type="number" id="adv-convert-target" min="1"></label>
+          <label class="field" id="adv-convert-model-wrap" hidden><span class="label">Modelo da conversão</span><select id="adv-convert-model"></select></label>
           <label class="field wide"><span class="label">Prompt do sample</span><input type="text" id="adv-sample-prompt" placeholder="padrão do trainer"></label>
           <label class="check"><input type="checkbox" id="adv-loraplus"> LoRA+ <span class="help">ratio 16</span></label>
           <label class="check"><input type="checkbox" id="adv-sampling" checked> Gerar sample a cada época</label>

@@ -1,26 +1,36 @@
-"""Style Rush: build the two synthetic paired datasets.
+"""Style Rush: build the synthetic paired datasets from the owner's images.
 
-The owner ships one dataset of images. This module turns it into two more,
-both of them (control -> target) pairs where the target is always an untouched
-original, so every pair teaches "bad input -> the owner's image":
+The owner ships one dataset of images in the target style, captioned with the
+trigger word; that is dataset 1 and it is trained as it is. This module builds
+two more, both (control -> target) pairs whose target is always the owner's
+own picture, so every pair teaches "some other style -> the owner's style":
 
-  conversion   GPT Image restyles the original into a *different* style. That
-               restyled image is the control, so the LoRA learns
-               "any style -> the owner's style".
-  restoration  the original is run through the tiled-grit degradation, and the
-               damaged copy is the control, so the LoRA learns to undo the
-               artefacts an upscaler or generator leaves behind. Reverse
-               engineering: teach the repair by manufacturing the damage.
+  conversion    dataset_convert/  An Atlas Cloud edit model redraws each
+                original in a far-away style (3D, another anime, papercraft,
+                pixel art, photo...). The redrawn image is the control and the
+                original the target, so the LoRA learns to turn ANY style into
+                the trigger style while keeping content, colour and light.
+  side-by-side  dataset_sbs/  [original A | converted B] -> [original A |
+                original B]: the left half shows the style, the right half is
+                what to convert. Built locally from the conversion pairs, no
+                API cost. A mask covers the left half, which is identical in
+                control and target and has nothing to teach.
 
-Conversion costs API money per image; restoration is local CPU and free. The
-conversion half stops when it has DEFAULT_CONVERT_TARGET *successes*, not when
-it has tried that many times: a refusal costs an attempt, never a pair. A
-dataset smaller than the target simply reuses its images — conversion always
-under a different style prompt, restoration always under a different grit seed.
+Conversion costs API money per image. It stops when it has `target`
+*successes*, not when it has tried that many times: a refusal costs an
+attempt, never a pair. A dataset smaller than the target reuses its images,
+always under a style that image has not had yet.
+
+Framing is the part that decides whether the pairs teach style or distortion.
+The edit models only render certain shapes; style_rush crops the original to
+the exact shape the chosen model will render BEFORE sending it, and stores
+that crop as the target. Input, output and target then share one frame, and
+the output is only ever scaled uniformly, never stretched along one axis.
 """
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import random
@@ -30,65 +40,93 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import captioner, degrade, imagegen
+from . import atlas, captioner
 from .config import IMAGE_EXTS, REPO_DIR
 from .jobs import Cancelled, JobFailed
 
-# The conversion half stops when it has this many *successes*. A refusal used
-# to cost a pair; now it costs an attempt.
-DEFAULT_CONVERT_TARGET = 100
+# The conversion half never stops below this many pairs, even for a small
+# dataset: fewer pairs than this teach the task poorly.
+MIN_CONVERT_TARGET = 100
 # Enough queue to absorb refusals, and a hard end for a dataset where every
 # image is refused — otherwise the loop runs until the account is empty.
 ATTEMPT_MULTIPLIER = 3
-# gpt-image-2 calls are slow and independent. The budget reservation in
+# Calls are slow and independent. The budget reservation in
 # build_convert_dataset is what makes raising this safe.
 CONVERT_WORKERS = int(os.environ.get("CONVERT_WORKERS", "8"))
 CAPTION_TEMPLATE = "convert the style of this image to the {trigger} style"
 PROMPTS_FILE = REPO_DIR / "data" / "style_prompts.txt"
 
 # The instruction that wraps every style descriptor. It lives here, once,
-# because it is the same constraint for all of them and a hundred copies in the
+# because it is the same constraint for all of them and eighty copies in the
 # prompts file would drift apart on the first edit.
 #
-# Without it gpt-image-2 does what it was actually asked: "draw this in style X"
-# licenses a new background, a re-framed shot, a dark version of a bright image,
-# a tattoo the subject never had. And that damage is not cosmetic — the target
-# of the pair is the untouched original, so a control with a different
-# background teaches the LoRA to change the background along with the style.
-#
-# This is reverse engineering: the control has to be the owner's exact image
-# with only its rendering technique replaced, so that the one thing the LoRA
-# can learn from the pair is the technique.
+# Two halves, and both matter. The first licenses a REAL style change —
+# anatomy, proportions, construction — because a "style transfer" that only
+# re-inks the lines teaches the LoRA nothing about how the owner's style builds
+# a body. The second pins everything that is not style: the target of the pair
+# is the untouched original, so a control with another background, another
+# palette or a different light teaches the LoRA to change those too.
 CONVERT_PROMPT_TEMPLATE = (
-    "Redraw this exact image in the following art style: {style}.\n\n"
-    "This is a style transfer, not a new illustration. Everything except the "
-    "drawing technique must survive unchanged:\n"
-    "- Composition, framing, crop and camera angle: identical.\n"
-    "- Every subject's pose, proportions, expression and gaze: identical.\n"
-    "- The colour of every element and the overall palette: identical. A bright "
-    "image stays bright, a dark image stays dark.\n"
-    "- Lighting: same direction, same intensity, same shadow placement, same "
-    "contrast.\n"
-    "- The background and every object in it: identical.\n\n"
-    "Add nothing that is not already in the image — no tattoos, marks, jewellery, "
-    "clothing, props, text or scenery. Remove nothing. Move nothing. Do not "
-    "restyle the scene, only the way it is drawn."
+    "Redraw this image in a different art style: {style}.\n\n"
+    "Change the art style for real, not like a filter. Draw everything the way "
+    "an artist of that style would draw it: anatomy and body proportions, "
+    "head-to-body ratio, face and eye construction, shape language, line work, "
+    "shading technique, materials and surface texture all follow the new style. "
+    "The characters must still be clearly the same characters.\n\n"
+    "Keep everything else exactly as it is:\n"
+    "- The same scene: the same characters, clothing, hair, accessories, objects "
+    "and background elements. Add nothing, remove nothing.\n"
+    "- The same composition: same framing and camera angle, every element in "
+    "the same place and at about the same size, the picture filling the whole "
+    "canvas edge to edge. Do not crop, zoom, pad or extend it.\n"
+    "- The same pose, action, expression and gaze direction for every character.\n"
+    "- The same colours: every element keeps its own colour, and the picture "
+    "keeps its overall palette, saturation and any colour tint or filter. Do not "
+    "recolour anything.\n"
+    "- The same lighting: same light direction, brightness, contrast, time of "
+    "day, shadows, highlights and glows.\n\n"
+    "No text, logos, signatures, borders or frames."
 )
 
 # Fixed so a cancelled run resumes onto the same plan instead of paying the
 # API again for a different selection.
 PLAN_SEED = 1707
 
-# -- restoration half --------------------------------------------------------
-RESTORE_COUNT = 100
-RESTORE_CAPTION = "fix the noise in the image, enhance the quality"
-RESTORE_MANIFEST_NAME = ".style_rush_restore.json"
-# Grit settings. The seed varies per slot (RESTORE_SEED + index) so the 100
-# damaged images do not all carry the same tile pattern — one fixed pattern is
-# a watermark the LoRA would learn to subtract instead of learning to restore.
-RESTORE_SEED = 4703
-RESTORE_SEVERITY = 0.6
-RESTORE_MULTIPLIER = 1.0
+# Bumped whenever a change makes pairs built before it wrong to train on (the
+# prompt, the framing). A conversion folder from another recipe is moved aside
+# on the next run instead of being trained or topped up.
+RECIPE = 2
+
+# How far the returned image's ratio may drift from the frame that was asked
+# for before the attempt counts as failed: rounding to the model's size grid
+# stays well inside it, a model that ignored the frame does not.
+RATIO_TOLERANCE = 0.02
+
+MANIFEST_NAME = ".style_rush.json"
+RETRIABLE_ATTEMPTS = 3  # per image, for 429/5xx — moderation is not retried here
+
+# -- side-by-side --------------------------------------------------------------
+SBS_SHARE = 0.5        # of the owner's image count
+SBS_MAX = 50
+# Two frames that wide side by side leave each half too small to learn from.
+SBS_MAX_RATIO = 4.0
+# The composite's height cap; trainers rescale to their pixel budget anyway.
+SBS_MAX_HEIGHT = 1536
+# Pixel budget of the side-by-side subset: about 1.5x the 1 MP of the others,
+# so each half keeps ~0.8 MP instead of being squeezed to 0.5 MP.
+SBS_RESOLUTION = [1248, 1248]
+SBS_CAPTION_TEMPLATE = ("convert the style of the right image to the {trigger} style "
+                        "of the left image")
+
+
+def default_convert_target(n_images: int) -> int:
+    """Every image converted at least once, and never fewer than MIN pairs."""
+    return max(MIN_CONVERT_TARGET, n_images)
+
+
+def sbs_count(n_images: int) -> int:
+    """Half the owner's images, at most SBS_MAX: 200 -> 50, 100 -> 50, 50 -> 25."""
+    return min(SBS_MAX, int(n_images * SBS_SHARE))
 
 
 def load_style_prompts(path: Path | None = None) -> list[str]:
@@ -112,30 +150,17 @@ def plan_attempts(images: list[Path], prompts: list[str], target: int,
                   avoid: set[str] | None = None) -> list[dict]:
     """An ordered queue of (prompt, source) attempts, longer than the target.
 
-    A queue the length of the target dies on its first refusal, which is the
-    bug this replaces. ATTEMPT_MULTIPLIER gives the run room to route around
-    refused images and, just as importantly, a place to stop: a dataset where
-    every image is refused ends here instead of spending the whole balance.
-
-    The image index carries an extra `i // len(prompts)` so that when the prompt
-    list wraps, the pairing shifts by one image. Without it the queue would
-    repeat the exact (prompt, source) pair it already spent an attempt on.
-
     This returns the first `target * ATTEMPT_MULTIPLIER` entries, which is what
-    a caller wants to inspect. The runner does NOT stop when this list ends: a
-    queue of fixed length is the wrong terminator, because an entry whose source
-    turns out to be refused is skipped for free and still eats a position. With
-    one usable image in four, only a quarter of the positions can ever succeed,
-    so the run gave up two pairs short with credit to spare. The runner walks
-    `attempt_at` instead and stops on the three conditions that are actually
-    true: the target is met, the paid-attempt ceiling is reached, or every
-    usable image has been refused.
-
-    Selection is deterministic so a resumed run rebuilds the same queue.
+    a caller wants to inspect. The runner does NOT stop when this list ends: an
+    entry whose source turns out to be refused is skipped for free and still
+    eats a position, so a fixed-length queue gives up with credit to spare. The
+    runner walks `attempt_at` instead and stops on the three conditions that
+    are actually true: the target is met, the paid-attempt ceiling is reached,
+    or every usable image has been refused.
 
     `avoid` holds file names a content filter has already objected to — the
-    primary caption model refused them, or gpt-image-2 itself did on an earlier
-    run. Feeding those back in buys another refusal at full price.
+    caption model refused them, or the image model did on an earlier run.
+    Feeding those back in buys another refusal at full price.
     """
     if not images:
         raise ValueError("dataset base vazio — nada para converter")
@@ -144,7 +169,7 @@ def plan_attempts(images: list[Path], prompts: list[str], target: int,
     if not usable:
         raise ValueError(
             f"todas as {len(images)} imagens do dataset já foram recusadas por "
-            f"filtro de conteúdo — não há o que mandar para o gpt-image-2")
+            f"filtro de conteúdo — não há o que mandar para o modelo de conversão")
 
     order = attempt_order(usable)
     return [attempt_at(i, prompts, order)
@@ -158,25 +183,33 @@ def attempt_order(usable: list[Path]) -> list[str]:
     return order
 
 
-def _slot_index(name: str) -> int:
-    """The integer behind a `slot_007` name, or -1 when it is not one."""
-    try:
-        return int(name.rsplit("_", 1)[1])
-    except (IndexError, ValueError):
-        return -1
+def _style_order(source: str, prompts: list[str]) -> list[str]:
+    """This image's own deterministic shuffle of the styles.
+
+    Seeded by the file name, so round r of the same image always lands on the
+    r-th entry of the same permutation: an image reused across rounds gets a
+    new style every time until the list runs out, and two images do not march
+    through the styles in lockstep.
+    """
+    order = list(prompts)
+    random.Random(f"{PLAN_SEED}:{Path(source).name}").shuffle(order)
+    return order
 
 
 def attempt_at(i: int, prompts: list[str], order: list[str]) -> dict:
     """The i-th attempt. Pure, unbounded, and the single definition of the
-    pairing — the queue and the runner must not drift apart."""
+    pairing — the queue and the runner must not drift apart.
+
+    The images are walked in rounds: attempts 0..n-1 take every image once,
+    the next n take every image again, and so on. Round r gives each image
+    the r-th style of its own permutation.
+    """
+    source = order[i % len(order)]
+    style = _style_order(source, prompts)[(i // len(order)) % len(prompts)]
     return {"attempt": f"slot_{i:03d}",
-            "style": prompts[i % len(prompts)],
-            "prompt": CONVERT_PROMPT_TEMPLATE.format(style=prompts[i % len(prompts)]),
-            "source": order[(i + i // len(prompts)) % len(order)]}
-
-
-MANIFEST_NAME = ".style_rush.json"
-RETRIABLE_ATTEMPTS = 3  # per image, for 429/5xx — moderation is not retried here
+            "style": style,
+            "prompt": CONVERT_PROMPT_TEMPLATE.format(style=style),
+            "source": source}
 
 
 def base_images(base_dir: Path) -> list[Path]:
@@ -191,8 +224,8 @@ def content_flagged(base_dir: Path, convert_dir: Path) -> set[str]:
     """File names a content filter has already objected to, from both sources.
 
     The caption phase records what the strict model refused; the conversion
-    manifest records what gpt-image-2 refused on an earlier run. Both are the
-    same fact about the image, and both cost money to rediscover.
+    manifest records what the image model refused on an earlier run. Both are
+    the same fact about the image, and both cost money to rediscover.
     """
     manifest = _load_manifest(convert_dir)
     flagged = captioner.flagged_names(base_dir)
@@ -203,12 +236,19 @@ def content_flagged(base_dir: Path, convert_dir: Path) -> set[str]:
     return flagged
 
 
+def _slot_index(name: str) -> int:
+    """The integer behind a `slot_007` name, or -1 when it is not one."""
+    try:
+        return int(name.rsplit("_", 1)[1])
+    except (IndexError, ValueError):
+        return -1
+
+
 def _load_manifest(convert_dir: Path) -> dict:
     """The manifest, always with a usable "slots" mapping.
 
-    A file that fails to parse is caught below, but one that parses into
-    anything without "slots" — `{}`, or a manifest from an older shape — used
-    to reach `manifest["slots"]` and kill the phase with a KeyError. Every
+    A file that parses into anything without "slots" — `{}`, or a manifest
+    from an older shape — must not kill the phase with a KeyError. Every
     caller assumes the key, so it is guaranteed here rather than at each use.
     """
     try:
@@ -227,83 +267,112 @@ def _save_manifest(convert_dir: Path, manifest: dict) -> None:
         json.dumps(manifest, indent=2, ensure_ascii=False))
 
 
-def _generate_with_retries(generate, prompt: str, source: Path):
+def retire_other_recipe(convert_dir: Path, job) -> None:
+    """Move a conversion folder built by another recipe out of the way.
+
+    Its pairs were made with a prompt or a framing this version no longer
+    trusts, and the trainers walk the whole directory, so leaving them in
+    place would train them. Topping them up would mix the two recipes. They
+    were paid for, so they are moved aside, never deleted.
+    """
+    if not convert_dir.exists():
+        return
+    manifest = _load_manifest(convert_dir)
+    has_pairs = any(convert_dir.glob("slot_*.png"))
+    if manifest.get("recipe") == RECIPE or not (has_pairs or manifest["slots"]):
+        return
+    dest = convert_dir.with_name(f"{convert_dir.name}.recipe{manifest.get('recipe', 1)}"
+                                 f"-{time.strftime('%Y%m%d-%H%M%S')}")
+    convert_dir.rename(dest)
+    job.log(f"Os pares de conversão existentes são de uma receita anterior (prompt ou "
+            f"enquadramento antigos) — movidos para {dest.name} e refeitos.")
+
+
+def _generate_with_retries(generate, prompt: str, image, fields: dict):
     """Retry the same image on transient errors; let RefusedError through so the
     caller can move to a different image instead."""
     last: Exception | None = None
     for attempt in range(RETRIABLE_ATTEMPTS):
         try:
-            return generate(prompt, source)
-        except imagegen.RetriableError as exc:
+            return generate(prompt, image, fields)
+        except atlas.RetriableError as exc:
             last = exc
             time.sleep(2 ** attempt)
     raise last
 
 
-def fit_control_to_target(png: bytes, target: Path) -> bytes:
-    """Center-crop the generated image to the target's exact aspect ratio.
+def crop_to_ratio(image, ratio: float):
+    """Centre-crop a PIL image to `ratio` (width / height). Uniform: nothing is
+    resized, so nothing in the picture changes shape."""
+    width, height = image.size
+    if abs(width / height - ratio) < 1e-3:
+        return image
+    if width / height > ratio:  # too wide — trim the sides
+        new_w, new_h = round(height * ratio), height
+    else:                       # too tall — trim top and bottom
+        new_w, new_h = width, round(width / ratio)
+    left, top = (width - new_w) // 2, (height - new_h) // 2
+    return image.crop((left, top, left + new_w, top + new_h))
 
-    This is what makes a pair a pair. musubi buckets the control and the target
-    independently — BucketSelector.calculate_bucket_resolution derives the shape
-    from each image's OWN aspect ratio, and resize_image_to_bucket then scales to
-    cover and center-crops. Two different ratios therefore become two different
-    bucket shapes cropped along different axes, so the model would be shown a
-    control framed differently from the target it must reproduce.
 
-    The generated image rarely matches: gpt-image-2 only renders the handful of
-    ratios in SUPPORTED_RATIOS, so a 1000x800 source (1.25) comes back as 4:3.
-    Cropping here, before anything is written, makes both land in one bucket.
+def fit_output(data: bytes, size: tuple[int, int]):
+    """The returned image at exactly the target's size.
+
+    The target was cropped to the frame the model renders, so the two ratios
+    agree up to the model's size grid and this is a uniform scale. A ratio
+    further off than RATIO_TOLERANCE means the model ignored the frame: making
+    it fit would mean stretching or cropping content the target still shows,
+    which is the distortion this whole path exists to avoid — so it fails.
     """
-    import io
-
     from PIL import Image
 
-    with Image.open(target) as t:
-        target_ratio = t.size[0] / t.size[1]
-    with Image.open(io.BytesIO(png)) as control:
-        width, height = control.size
-        if abs(width / height - target_ratio) < 1e-3:
-            return png
-        if width / height > target_ratio:  # too wide — trim the sides
-            new_w, new_h = round(height * target_ratio), height
-        else:                              # too tall — trim top and bottom
-            new_w, new_h = width, round(width / target_ratio)
-        left, top = (width - new_w) // 2, (height - new_h) // 2
-        buf = io.BytesIO()
-        control.crop((left, top, left + new_w, top + new_h)).save(buf, format="PNG")
-    return buf.getvalue()
+    with Image.open(io.BytesIO(data)) as out:
+        out = out.convert("RGB")
+        got, want = out.size[0] / out.size[1], size[0] / size[1]
+        if abs(got / want - 1) > RATIO_TOLERANCE:
+            raise atlas.ImageGenError(
+                f"o modelo devolveu {out.size[0]}x{out.size[1]} (proporção {got:.3f}) "
+                f"para um quadro de {want:.3f} — par descartado para não distorcer")
+        if out.size != tuple(size):
+            out = out.resize(size, Image.LANCZOS)
+        return out
 
 
 def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
-                          generate=imagegen.generate, workers: int = CONVERT_WORKERS,
-                          target: int = DEFAULT_CONVERT_TARGET) -> dict:
+                          model: str = atlas.DEFAULT_CONVERT_MODEL,
+                          generate=atlas.generate, workers: int = CONVERT_WORKERS,
+                          target: int | None = None) -> dict:
     """Produce `target` (control, target, caption) triples under convert_dir.
 
-    control/<slot>.png  the restyled image, cropped to the target's aspect ratio
-    <slot>.png          an untouched copy of the source image (the target)
+    control/<slot>.png  the restyled image, at exactly the target's size
+    <slot>.png          the original, cropped to the frame the model renders
     <slot>.txt          the same caption for every pair
 
     The pair is named after the attempt that produced it, so the numbering has
-    gaps wherever an attempt was refused. Nothing downstream cares: musubi walks
-    the directory. Numbering by success count instead would mean two numbering
-    schemes living side by side, one for work and one for output.
+    gaps wherever an attempt was refused. Nothing downstream cares: the
+    trainers walk the directory.
 
     Pairs already recorded as ok in the manifest count toward the target, so a
     cancelled run resumes without paying for them again.
     """
+    from PIL import Image
+
     images = base_images(base_dir)
     if not images:
         raise JobFailed("dataset base vazio — importe as imagens antes de treinar")
+    spec = atlas.model_spec(model)
+    if target is None:
+        target = default_convert_target(len(images))
 
+    retire_other_recipe(convert_dir, job)
     avoid = content_flagged(base_dir, convert_dir)
     if avoid:
         job.log(f"{len(avoid)} imagens fora da conversão por recusa de filtro de "
-                f"conteúdo (o gpt-image-2 recusaria de novo, cobrando a tentativa).")
+                f"conteúdo (o modelo recusaria de novo, cobrando a tentativa).")
     try:
         prompts = load_style_prompts()
-        # validates the dataset and gives the run its image order; the runner
-        # walks attempt_at past the end of this list when it needs to
-        attempts = plan_attempts(images, prompts, target, avoid=avoid)
+        # validates the dataset; the runner walks attempt_at past its end
+        plan_attempts(images, prompts, target, avoid=avoid)
     except (ValueError, FileNotFoundError) as exc:
         raise JobFailed(str(exc))
     order = attempt_order([p for p in images if p.name not in avoid])
@@ -311,13 +380,13 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
     control_dir = convert_dir / "control"
     control_dir.mkdir(parents=True, exist_ok=True)
     manifest = _load_manifest(convert_dir)
+    manifest["recipe"] = RECIPE
     caption = CAPTION_TEMPLATE.format(trigger=trigger)
 
     lock = threading.Lock()
     totals = {"pairs": 0, "refused": 0, "failed": 0, "cost": 0.0}
     # Real API calls. Distinct from the queue length: an entry whose source is
-    # already refused is skipped for free, and reporting those as "attempts"
-    # overstates what happened by whatever the refusal rate is.
+    # already refused is skipped for free.
     attempted = 0
     ceiling = target * ATTEMPT_MULTIPLIER
 
@@ -327,10 +396,9 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
                     and (convert_dir / f"{name}.png").exists()
                     and (control_dir / f"{name}.png").exists())
 
-    # Counted from the manifest, not from `attempts`. The runner walks past the
-    # end of that preview list whenever refusals make it, so pairs live at slot
-    # indices the list never reaches — counting there reported 51 pairs with 100
-    # on disk, and would have re-bought the difference.
+    # Counted from the manifest: the runner walks past the end of the preview
+    # queue whenever refusals make it, so pairs live at slot indices it never
+    # reaches.
     totals["pairs"] = sum(1 for name in manifest["slots"] if done(name))
     start = max((_slot_index(name) for name in manifest["slots"]), default=-1) + 1
     # what is still to buy. Guarded by `lock` from here on.
@@ -342,21 +410,19 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
         existing.with_suffix(".txt").write_text(caption, encoding="utf-8")
 
     if budget > 0:
-        job.log(f"Gerando {budget} imagens de conversão com {imagegen.MODEL} "
-                f"(quality low, {workers} em paralelo) — "
-                f"~${imagegen.COST_PER_IMAGE * budget:.2f}")
+        job.log(f"Gerando {budget} imagens de conversão com {spec['label']} "
+                f"({workers} em paralelo) — ~${spec['price'] * budget:.2f}")
     else:
         job.log(f"Dataset de conversão já completo ({totals['pairs']} pares).")
 
-    # Refusals live per image, not per attempt: with a target far above the
+    # Refusals live per image, not per attempt: with a target above the
     # dataset size the same picture is the source many times over, so without
     # this every worker pays to rediscover the same no.
     refused_now: set[str] = set(manifest.get("refused_images", []))
 
     def record(name: str, entry: dict, **deltas) -> None:
-        """Persist one attempt's outcome. The manifest is written on every
-        attempt, not once at the end: a cancelled run (job.check_cancel raises)
-        or a dead pod would otherwise lose the record of images already paid."""
+        """Persist one attempt's outcome. Written on every attempt: a cancelled
+        run or a dead pod would otherwise lose the record of images paid."""
         with lock:
             for k, v in deltas.items():
                 totals[k] += v
@@ -372,10 +438,8 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
             _save_manifest(convert_dir, manifest)
 
     def claim() -> bool:
-        """Take one slot of budget before spending money on it.
-
-        This is what makes the target exact. Without it, the N workers still in
-        flight when the last pair lands each go on to buy one more image."""
+        """Take one slot of budget before spending money on it, so the N
+        workers in flight when the last pair lands do not each buy one more."""
         nonlocal budget
         with lock:
             if budget <= 0:
@@ -391,10 +455,7 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
 
     def spend() -> bool:
         """Count one real API call, or refuse it because the ceiling is reached.
-
-        The ceiling is on money spent, not on queue positions: a skipped entry
-        costs nothing and must not bring the run closer to giving up.
-        """
+        The ceiling is on money spent, not on queue positions."""
         nonlocal attempted
         with lock:
             if attempted >= ceiling:
@@ -402,10 +463,12 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
             attempted += 1
             return True
 
-    # ThreadPoolExecutor.map keeps dispatching after a task raises — the error
-    # only surfaces when the results are consumed. Without this the whole queue
-    # still runs, and a dead account is asked hundreds more times.
+    # ThreadPoolExecutor.map keeps dispatching after a task raises, so without
+    # this a dead account is asked hundreds more times.
     account_dead: list[Exception] = []
+
+    def call(prompt, image, fields):
+        return generate(model, prompt, image, fields)
 
     def work(attempt: dict) -> None:
         if account_dead:
@@ -421,13 +484,17 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
             release()                   # the paid-attempt ceiling is the real end
             return
         try:
-            png, cost = _generate_with_retries(generate, attempt["prompt"], Path(source))
-        except imagegen.AccountError as exc:
+            with Image.open(source) as im:
+                im = im.convert("RGB")
+            ratio, fields = atlas.output_frame(model, *im.size)
+            pair_target = crop_to_ratio(im, ratio)
+            png, cost = _generate_with_retries(call, attempt["prompt"], pair_target, fields)
+        except atlas.AccountError as exc:
             release()
             with lock:            # not this attempt's problem — it ends the phase
                 account_dead.append(exc)
             return
-        except imagegen.RefusedError as exc:
+        except atlas.RefusedError as exc:
             release()
             note_refused(source)
             record(name, {"status": "refused", "style": attempt["style"],
@@ -447,9 +514,9 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
 
         # billed from here on, so the cost is counted whatever happens next
         try:
-            png = fit_control_to_target(png, Path(source))
-            (control_dir / f"{name}.png").write_bytes(png)
-            shutil.copyfile(source, convert_dir / f"{name}.png")
+            control = fit_output(png, pair_target.size)
+            control.save(control_dir / f"{name}.png", format="PNG")
+            pair_target.save(convert_dir / f"{name}.png", format="PNG")
             (convert_dir / f"{name}.txt").write_text(caption, encoding="utf-8")
         except Cancelled:
             release()
@@ -460,31 +527,23 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
                           "paid": True, "cost": cost,
                           "error": f"{type(exc).__name__}: {exc}"},
                    failed=1, cost=cost)
-            job.log(f"⚠ {name}: imagem paga mas não gravada "
+            job.log(f"⚠ {name}: imagem paga mas não usada "
                     f"({type(exc).__name__}: {exc}) — ${cost:.4f} perdidos")
             return
 
         record(name, {"status": "ok", "style": attempt["style"], "source": source,
-                      "cost": cost}, pairs=1, cost=cost)
+                      "model": model, "cost": cost}, pairs=1, cost=cost)
 
     def exhausted() -> str:
-        """Empty while there is still work worth dispatching, else why not.
-
-        These three are the real ends of the run. Stopping because a
-        precomputed list ran out is not one of them: a refused source is
-        skipped for free, so a fixed-length queue runs out of positions long
-        before it runs out of budget whenever most of the dataset is refused.
-        """
+        """Empty while there is still work worth dispatching, else why not."""
         with lock:
             if budget <= 0:
                 return "meta atingida"
             if attempted >= ceiling:
                 return f"o teto de {ceiling} tentativas pagas foi atingido"
-            # Only refusals of images still IN this run's order count. The set
-            # loaded from the manifest is historical and content_flagged already
-            # removed those images from `order`, so comparing the two sizes
-            # compared different universes: 50 old refusals against 10 usable
-            # images ended a run that had not made a single call.
+            # Only refusals of images still IN this run's order count: the set
+            # loaded from the manifest is historical and content_flagged
+            # already removed those images from `order`.
             if len(refused_now & order_names) >= len(order_names):
                 return "todas as imagens utilizáveis foram recusadas"
         return ""
@@ -511,9 +570,6 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
 
     if totals["pairs"] < target:
         usable = len(images) - len(refused_now)
-        # Which limit was hit changes what the owner should do: a spent ceiling
-        # means try again, an exhausted queue with images left means the dataset
-        # is too small for this target.
         job.log(f"⚠ meta de {target} pares não atingida: {totals['pairs']} prontos depois de "
                 f"{attempted} chamadas à API — {exhausted() or 'sem mais tentativas'}. "
                 f"{len(refused_now)} das {len(images)} imagens foram recusadas por "
@@ -525,141 +581,129 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
 
 
 # ---------------------------------------------------------------------------
-# Restoration dataset
+# Side-by-side dataset
 # ---------------------------------------------------------------------------
 
 
-def convert_sources(convert_dir: Path) -> set[str]:
-    """The base images the conversion dataset actually consumed.
+def converted_pairs(convert_dir: Path) -> list[dict]:
+    """One finished conversion pair per source image, in slot order.
 
-    Read from the manifest rather than re-derived from plan_attempts, because
-    the queue is three times longer than the target — it says which images
-    *might* have been used, and only the manifest says which ones were.
+    Read from the manifest rather than the directory, because only the
+    manifest says which original a pair came from — and the side-by-side
+    halves must be two DIFFERENT pictures.
     """
     manifest = _load_manifest(convert_dir)
-    return {entry["source"] for entry in manifest.get("slots", {}).values()
-            if entry.get("status") == "ok" and entry.get("source")}
+    seen: set[str] = set()
+    out = []
+    for name in sorted(manifest["slots"], key=_slot_index):
+        entry = manifest["slots"][name]
+        source = entry.get("source")
+        if entry.get("status") != "ok" or not source or source in seen:
+            continue
+        target, control = convert_dir / f"{name}.png", convert_dir / "control" / f"{name}.png"
+        if target.exists() and control.exists():
+            seen.add(source)
+            out.append({"slot": name, "target": target, "control": control})
+    return out
 
 
-def plan_restore(images: list[Path], used: set[str],
-                 count: int = RESTORE_COUNT) -> list[dict]:
-    """One slot per damaged copy, preferring images the conversion half did not
-    already take.
+def plan_sbs(pairs: list[dict], ratios: dict[str, float], count: int) -> list[tuple[dict, dict]]:
+    """`count` (left, right) assignments, each pair of pictures used both ways.
 
-    Overlap is avoided, not forbidden: a dataset with fewer unused images than
-    slots still fills every slot, it just starts reusing once the fresh ones run
-    out. Deterministic, so a resumed run rebuilds the same plan.
+    Partners are picked from a deterministic shuffle so neighbours in the
+    dataset (often consecutive frames of one scene) do not always meet. A
+    partner that would make the composite wider than SBS_MAX_RATIO is skipped.
     """
-    if not images:
-        raise ValueError("dataset base vazio — nada para degradar")
-    pool = sorted(str(p) for p in images)
-    rng = random.Random(RESTORE_SEED)
-    fresh = [p for p in pool if p not in used]
-    reused = [p for p in pool if p in used]
-    rng.shuffle(fresh)
-    rng.shuffle(reused)
-    order = fresh + reused  # untouched images first, converted ones as filler
-
-    return [{"slot": f"restore_{i:03d}", "source": order[i % len(order)],
-             "seed": RESTORE_SEED + i}
-            for i in range(count)]
-
-
-def _load_restore_manifest(restore_dir: Path) -> dict:
-    try:
-        return json.loads((restore_dir / RESTORE_MANIFEST_NAME).read_text())
-    except (OSError, json.JSONDecodeError):
-        return {"slots": {}}
+    pool = list(pairs)
+    random.Random(PLAN_SEED).shuffle(pool)
+    plan: list[tuple[dict, dict]] = []
+    while len(pool) >= 2 and len(plan) < count:
+        left = pool.pop(0)
+        partner = next((p for p in pool
+                        if ratios[left["slot"]] + ratios[p["slot"]] <= SBS_MAX_RATIO), None)
+        if partner is None:
+            continue
+        pool.remove(partner)
+        plan.append((left, partner))
+        if len(plan) < count:
+            plan.append((partner, left))
+    return plan
 
 
-def _save_restore_manifest(restore_dir: Path, manifest: dict) -> None:
-    (restore_dir / RESTORE_MANIFEST_NAME).write_text(
-        json.dumps(manifest, indent=2, ensure_ascii=False))
+def compose_sbs(left_target, right_target, right_control):
+    """(target, control, mask) for one side-by-side item.
 
-
-def build_restore_dataset(base_dir: Path, restore_dir: Path, job,
-                          used: set[str] | None = None,
-                          count: int = RESTORE_COUNT, workers: int = 4) -> dict:
-    """Produce `count` (damaged control, clean target, caption) triples.
-
-    control/<slot>.png  the degraded image — what the model is given
-    <slot>.png          an untouched copy of the source (the target)
-    <slot>.txt          RESTORE_CAPTION, the same for every slot
-
-    Costs nothing but CPU, so unlike the conversion half a failed slot is
-    retried on the next run rather than being paid for twice. Slots already
-    recorded as ok are skipped so a cancelled run resumes.
+    Both halves are scaled uniformly to one shared height, so neither is
+    squashed; the left half is the same original in target and control, and
+    the mask (white = learn) leaves it out of the loss.
     """
-    images = base_images(base_dir)
-    if not images:
-        raise JobFailed("dataset base vazio — importe as imagens antes de treinar")
+    from PIL import Image
 
-    slots = plan_restore(images, used or set(), count)
-    control_dir = restore_dir / "control"
-    control_dir.mkdir(parents=True, exist_ok=True)
-    manifest = _load_restore_manifest(restore_dir)
+    height = min(left_target.size[1], right_target.size[1], SBS_MAX_HEIGHT)
 
-    lock = threading.Lock()
-    totals = {"pairs": 0, "failed": 0, "reused": 0}
-    totals["reused"] = sum(1 for s in slots if s["source"] in (used or set()))
+    def scaled(image):
+        width = max(1, round(image.size[0] * height / image.size[1]))
+        return image if image.size == (width, height) else image.resize((width, height), Image.LANCZOS)
 
-    def done(name: str) -> bool:
-        entry = manifest["slots"].get(name)
-        return bool(entry and entry.get("status") == "ok"
-                    and (restore_dir / f"{name}.png").exists()
-                    and (control_dir / f"{name}.png").exists())
+    left, right_t = scaled(left_target), scaled(right_target)
+    right_c = right_control.resize(right_t.size, Image.LANCZOS)
+    size = (left.size[0] + right_t.size[0], height)
+    target, control = Image.new("RGB", size), Image.new("RGB", size)
+    mask = Image.new("L", size, 0)
+    target.paste(left, (0, 0))
+    target.paste(right_t, (left.size[0], 0))
+    control.paste(left, (0, 0))
+    control.paste(right_c, (left.size[0], 0))
+    mask.paste(255, (left.size[0], 0, size[0], height))
+    return target, control, mask
 
-    pending = [s for s in slots if not done(s["slot"])]
-    totals["pairs"] = len(slots) - len(pending)
 
-    # the caption is a constant, but rewriting it every run keeps an existing
-    # dataset correct when that constant changes
-    for slot in slots:
-        if (restore_dir / f"{slot['slot']}.png").exists():
-            (restore_dir / f"{slot['slot']}.txt").write_text(RESTORE_CAPTION, encoding="utf-8")
+def build_sbs_dataset(convert_dir: Path, sbs_dir: Path, n_images: int, trigger: str,
+                      job) -> dict:
+    """Write the side-by-side items under sbs_dir.
 
-    if pending:
-        job.log(f"Degradando {len(pending)} imagens (severity {RESTORE_SEVERITY}, "
-                f"local, sem custo)")
-    else:
-        job.log(f"Dataset de restauração já completo ({len(slots)} pares).")
+    <name>.png          [original A | original B]   the target
+    control/<name>.png  [original A | converted B]  what the model is given
+    mask/<name>.png     black over A, white over B  where the loss looks
+    <name>.txt          SBS_CAPTION_TEMPLATE
 
-    def record(name: str, entry: dict, **deltas) -> None:
-        with lock:
-            for k, v in deltas.items():
-                totals[k] += v
-            manifest["slots"][name] = entry
-            _save_restore_manifest(restore_dir, manifest)
+    Local and deterministic, so it is rebuilt from scratch every run: that
+    keeps it in step with the conversion pairs it is cut from.
+    """
+    from PIL import Image
 
-    def work(slot: dict) -> None:
+    count = sbs_count(n_images)
+    if sbs_dir.exists():
+        shutil.rmtree(sbs_dir)
+    pairs = converted_pairs(convert_dir)
+    if count == 0 or len(pairs) < 2:
+        job.log("Dataset lado a lado pulado: precisa de pelo menos duas imagens "
+                "convertidas diferentes.")
+        return {"pairs": 0}
+
+    ratios = {}
+    for p in pairs:
+        with Image.open(p["target"]) as im:
+            ratios[p["slot"]] = im.size[0] / im.size[1]
+    plan = plan_sbs(pairs, ratios, count)
+
+    for sub in ("control", "mask"):
+        (sbs_dir / sub).mkdir(parents=True, exist_ok=True)
+    caption = SBS_CAPTION_TEMPLATE.format(trigger=trigger)
+    for i, (left, right) in enumerate(plan):
         job.check_cancel()
-        name, source = slot["slot"], Path(slot["source"])
-        try:
-            params = degrade.degrade_file(
-                source, control_dir / f"{name}.png",
-                severity=RESTORE_SEVERITY, seed=slot["seed"],
-                multiplier=RESTORE_MULTIPLIER)
-            shutil.copyfile(source, restore_dir / f"{name}.png")
-            (restore_dir / f"{name}.txt").write_text(RESTORE_CAPTION, encoding="utf-8")
-        except Cancelled:
-            raise
-        except Exception as exc:
-            # one unreadable file must cost its own slot, never the phase
-            record(name, {"status": "failed", "source": slot["source"],
-                          "error": f"{type(exc).__name__}: {exc}"}, failed=1)
-            job.log(f"⚠ {name}: {type(exc).__name__}: {exc}")
-            return
-        record(name, {"status": "ok", "source": slot["source"],
-                      "seed": slot["seed"], "params": params}, pairs=1)
+        with Image.open(left["target"]) as a, Image.open(right["target"]) as b, \
+                Image.open(right["control"]) as bc:
+            target, control, mask = compose_sbs(a.convert("RGB"), b.convert("RGB"),
+                                                bc.convert("RGB"))
+        name = f"sbs_{i:03d}"
+        target.save(sbs_dir / f"{name}.png")
+        control.save(sbs_dir / "control" / f"{name}.png")
+        mask.save(sbs_dir / "mask" / f"{name}.png")
+        (sbs_dir / f"{name}.txt").write_text(caption, encoding="utf-8")
 
-    if pending:
-        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-            list(pool.map(work, pending))
-
-    if totals["pairs"] == 0:
-        raise JobFailed(
-            "o dataset de restauração ficou vazio — nenhuma imagem pôde ser degradada.")
-
-    job.log(f"✔ Dataset de restauração: {totals['pairs']} pares, "
-            f"{totals['failed']} falhas, {totals['reused']} reaproveitadas da conversão")
-    return totals
+    if len(plan) < count:
+        job.log(f"⚠ lado a lado: {len(plan)} de {count} itens — não há pares de imagens "
+                f"convertidas suficientes (ou estreitos o bastante) para mais.")
+    job.log(f"✔ Dataset lado a lado: {len(plan)} itens")
+    return {"pairs": len(plan)}

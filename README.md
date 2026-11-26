@@ -7,6 +7,7 @@ Trainer de LoRA 1-click para vast.ai/RunPod. Uma página, três passos: nome →
 ```bash
 export HF_TOKEN="hf_..."            # upload automático pro HuggingFace
 export OPENROUTER_API_KEY="sk-..."  # captions via LLM (só se precisar)
+export ATLASCLOUD_API_KEY="..."     # conversões do Style Rush (só se usar)
 curl -L https://raw.githubusercontent.com/adbrasi/arrakis_trainero/main/bootstrap.sh | bash
 ```
 
@@ -30,6 +31,7 @@ Local (WSL): `bash start.sh`.
 | Krea 2 | musubi-tuner | **receita automática por tipo** (abaixo) · lr 1e-4 · krea2_shift |
 | Anima | sd-scripts (`anima_train_network.py`) | dim 32/16 · lr 2e-5 · sigmoid · ~660 exposições/img |
 | Flux Klein (base-9B) | musubi-tuner | dim 128/128 · lr 1e-4 · flux2_shift |
+| FLUX 3 Klein (base) | DiffSynth-Studio (`trainero/trainers/flux3_diffsynth.py`) | dim 32/32 · lr 1e-4 · AdamW β (0.9, 0.95) · warmup ≤200 · ~3000 steps (receita da BFL) |
 | Qwen Image | musubi-tuner | dim 64/64 · lr 5e-5 · shift 2.2 |
 | Qwen Image Edit (2511) | musubi-tuner | idem + pasta `control/` no dataset |
 | Ideogram 4 | musubi-tuner | dim 32/32 · lr 1e-4 · DiT já é FP8 |
@@ -95,8 +97,8 @@ No import calculamos repeats + epochs para o total de treino cair sempre na faix
 boa do modelo (~2000 steps imagem, ~3000 vídeo, ~660 exposições/img no Anima),
 com ~10 checkpoints salvos. Qualquer tamanho de dataset.
 
-No **Style Rush** isso não se aplica: são 5 epochs fixos, repeats 1, e o dono cancela quando
-os samples ficam bons.
+No **Style Rush** a mesma conta roda sobre a soma dos três datasets (estilo + conversão +
+lado a lado), e o dono cancela quando os samples ficam bons.
 
 ## Concept Sliders
 
@@ -109,29 +111,49 @@ Toggle "Concept Slider" no topo:
 
 ## Style Rush
 
-Toggle "Style Rush" no topo, para **Flux Klein** ou **Qwen Image Edit**. Você manda só o
-dataset de estilo e preenche a trigger word; o trainer faz o resto:
+Toggle "Style Rush" no topo, para **Flux Klein**, **FLUX 3 Klein** ou **Qwen Image Edit**.
+Você manda só o dataset de estilo e preenche a trigger word; o trainer monta três datasets
+e treina os três juntos:
 
-1. captions do dataset via OpenRouter (profile `generic-style`, trigger na primeira palavra);
-2. **50 pares de conversão** gerados com `openai/gpt-image-2` (quality low, no máximo
-   ~$0.71 — medido; datasets não-quadrados saem mais baratos): a saída vira a control
-   image **recortada para a proporção exata da sua imagem**, a sua imagem original vira o
-   target, e a caption é a mesma nos 50 —
-   `convert the style of this image to the <trigger> style`;
-3. treino com os **dois datasets no mesmo `dataset.toml`** (só o de conversão tem
-   `control_directory`) — o musubi mantém os batches separados sozinho;
-4. 5 epochs, checkpoint e sample a cada época. Você olha as amostras e cancela quando quiser.
+1. **Estilo** (`dataset/`): as suas imagens, com caption via OpenRouter (profile
+   `generic-style`, trigger na primeira palavra) quando faltar.
+2. **Conversão** (`dataset_convert/`): um modelo de edição do **Atlas Cloud** redesenha cada
+   imagem em outro estilo (`data/style_prompts.txt`: ~80 tradições bem distantes entre si —
+   outros animes e mangás com outra anatomia, cartoon ocidental, 3D, brinquedos, papercraft,
+   voxel, foto, pintura, pixel art…). O redesenho vira a **control**, a sua imagem vira o
+   **target**, caption `convert the style of this image to the <trigger> style`. O prompt
+   muda o estilo de verdade (anatomia, proporções, traço, material) e mantém cena,
+   composição, pose, cores, paleta, filtros e luz. Meta: `max(100, nº de imagens)` pares.
+3. **Lado a lado** (`dataset_sbs/`): cortado dos pares de conversão, sem custo de API.
+   Control = `[imagem A no estilo | imagem B convertida]`, target = `[A | B original]`,
+   caption `convert the style of the right image to the <trigger> style of the left image`.
+   Quantidade: 50% das imagens, teto 50 (200 → 50, 100 → 50, 50 → 25). A metade esquerda
+   tem máscara (preta) e fica fora da loss no DiffSynth; o musubi não tem máscara por
+   dataset, então lá ela treina como identidade, o que não atrapalha.
 
-O dataset pode ter qualquer mistura de tamanhos e proporções: a referência é reduzida para
-1024px antes do envio (o custo escala com a área) e a imagem gerada é recortada para a
-proporção do target, de modo que os dois caem no **mesmo bucket** do musubi e são cortados
-do mesmo jeito. Sem isso o modelo veria um control enquadrado diferente do target.
+**Sem esticar nem achatar:** para cada imagem calculamos o quadro que o modelo vai
+devolver, recortamos o original no centro para essa proporção antes de enviar (esse recorte
+é o target), e a saída é só redimensionada de forma uniforme. Se a proporção voltar mais de
+2% diferente, a tentativa é descartada. O lado a lado junta as duas imagens na mesma altura
+com escala uniforme.
 
-Se o dataset tiver menos de 50 imagens, elas se repetem entre os slots, sempre com estilos
-diferentes. Imagem recusada pela moderação é tentada uma segunda vez com **outra** imagem;
-falhou nas duas, o slot é descartado e o log diz quantos caíram.
+Modelo de conversão no painel ⚙ (preço por imagem 1K no catálogo do Atlas):
 
-Precisa de `OPENROUTER_API_KEY`.
+| Modelo | ~US$/img |
+|---|---|
+| **GPT Image 2.6 Flare** (quality low, padrão) | 0.008 |
+| Nano Banana 2 Lite (Developer) | 0.014 |
+| Grok Imagine 2.0 (Developer) | 0.014 |
+| Nano Banana 2.1 (Developer) | 0.018 |
+| MiniMax H3-Image (Developer) | 0.023 |
+| Seedream 5.5 | 0.024 |
+
+Moderação recusou uma imagem: ela sai do plano e as próximas tentativas usam outras.
+Sem crédito ou chave inválida: o job para e diz quantos pares ficaram prontos; rodar de novo
+retoma sem pagar o que já foi gerado. Sample de cada época inclui uma conversão (control →
+estilo) além do prompt padrão.
+
+Precisa de `ATLASCLOUD_API_KEY` (e de `OPENROUTER_API_KEY` só se faltar caption).
 
 ## Samples durante o treino
 
@@ -154,7 +176,8 @@ de imagem e começa pela trigger word; dá para trocar no painel ⚙.
 | Env | Para quê |
 |---|---|
 | `HF_TOKEN` | repo + upload de checkpoints (privado por default), download de modelos gated (FLUX.2) |
-| `OPENROUTER_API_KEY` | captions via LLM, Style Rush e expansão de dataset |
+| `OPENROUTER_API_KEY` | captions via LLM e expansão de dataset |
+| `ATLASCLOUD_API_KEY` | conversões do Style Rush (Atlas Cloud) |
 
 ### Ajustes opcionais
 
@@ -163,7 +186,7 @@ de imagem e começa pela trigger word; dá para trocar no painel ⚙.
 | `CAPTION_MODELS` | por modo | sobrescreve a cascata inteira, separada por vírgula |
 | `CAPTION_CONCURRENCY` | 64 | chamadas paralelas na captionagem |
 | `CAPTION_REASONING_EFFORT` | `minimal` | raciocínio do modelo de caption. Lido pelo tagger, não por este repo |
-| `CONVERT_WORKERS` | 8 | chamadas paralelas ao gpt-image-2 no Style Rush |
+| `CONVERT_WORKERS` | 8 | chamadas paralelas ao Atlas Cloud no Style Rush |
 | `EXPAND_IMAGE_MODEL` | `openai/gpt-image-2` | modelo de imagem da expansão; qualquer id de `/api/v1/images/models` (ex.: `google/gemini-nano-banana-2.1`) — o payload segue os parâmetros que o modelo declara |
 | `EXPAND_IMAGE_QUALITY` | `medium` | só para modelos que aceitam `quality` |
 | `EXPAND_JUDGE_MODEL` | `google/gemini-3.7-flash` | juiz VLM (chat/completions com json_schema) |
@@ -173,7 +196,7 @@ de imagem e começa pela trigger word; dá para trocar no painel ⚙.
 
 A cascata de caption é uma lista ordenada e a ordem muda com o modo. No LoRA
 normal ela começa pelo modelo mais barato; no Style Rush começa pelo Gemini,
-porque é a recusa dele que marca quais imagens o gpt-image-2 também vai recusar
+porque é a recusa dele que marca quais imagens o modelo de conversão também vai recusar
 — e lá uma recusa custa um slot pago.
 
 `CAPTION_REASONING_EFFORT` fica em `minimal`, o menor tier que o OpenRouter

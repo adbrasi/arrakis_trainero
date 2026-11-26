@@ -20,6 +20,7 @@ import re
 import shutil
 from pathlib import Path
 
+from . import atlas
 from . import dataset as ds
 from . import style_rush as sr
 from .captioner import clear_captions, generate_captions
@@ -31,7 +32,7 @@ from .jobs import Job, JobFailed
 from .models_download import ensure_models, resolve
 from .presets import (CONTROL_RESOLUTION, LORA_KINDS, LORAPLUS_RATIO, MODELS,
                       NETWORK_MODULES, SAMPLE_GUIDANCE, SAMPLE_PROMPT, SAMPLE_SEED,
-                      SAMPLE_STEPS, STYLE_RUSH_SCHEDULE, krea2_recipe, net_types_for,
+                      SAMPLE_STEPS, krea2_recipe, net_types_for,
                       recipe_schedule, sample_resolution, style_rush_models,
                       suggest_kind, suggest_schedule, vram_tier)
 
@@ -207,14 +208,18 @@ def sample_prompt_line(prompt_text: str, trigger: str, resolution: list[int],
 
 def write_sample_prompts(path: Path, prompt_text: str, trigger: str,
                          resolution: list[int], frames: int | None = None,
-                         extra: dict | None = None) -> Path:
+                         extra: dict | None = None, edit: dict | None = None) -> Path:
     """Still images get the wide sample frame; video keeps the shape it trains
-    on, where frame size is tied to what the model learned."""
+    on, where frame size is tied to what the model learned. `edit` (see
+    edit_sample) adds a second line that renders from a control image."""
     if frames is None:
         resolution = sample_resolution(resolution)
+    lines = [sample_prompt_line(prompt_text, trigger, resolution, frames, extra)]
+    if edit:
+        lines.append(sample_prompt_line(edit["prompt"], "", [edit["width"], edit["height"]],
+                                        extra={**(extra or {}), "ci": edit["ctrl_img"]}))
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(sample_prompt_line(prompt_text, trigger, resolution, frames, extra) + "\n",
-                    encoding="utf-8")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
 
@@ -321,11 +326,35 @@ def _sample_caption(directory: Path) -> tuple[Path, str] | None:
     return None
 
 
+def edit_sample(subsets: list[dict], resolution: list[int]) -> dict | None:
+    """The first control pair of the run as a preview: its caption, its control
+    image and a frame of the control's own shape at the run's pixel budget, so
+    the owner watches the conversion itself improve without a squashed render."""
+    from PIL import Image
+
+    for sub in subsets:
+        if not sub.get("control_dir"):
+            continue
+        found = _sample_caption(Path(sub["dir"]))
+        if found is None:
+            continue
+        img, caption = found
+        ctrl = next(iter(sorted(Path(sub["control_dir"]).glob(img.stem + ".*"))), None)
+        if ctrl is None:
+            continue
+        with Image.open(ctrl) as im:
+            w, h = im.size
+        scale = math.sqrt(resolution[0] * resolution[1] / (w * h))
+        return {"prompt": caption, "ctrl_img": str(ctrl),
+                "width": max(16, round(w * scale / 16) * 16),
+                "height": max(16, round(h * scale / 16) * 16)}
+    return None
+
+
 def diffsynth_samples(prompt_text: str, trigger: str, resolution: list[int],
                       model_key: str, subsets: list[dict]) -> list[dict]:
     """The preview list: the wide text-to-image prompt every model renders, plus
-    one edit when the run trains an edit task — the first pair's control and
-    caption, so the owner watches the conversion itself improve."""
+    one edit when the run trains an edit task (see edit_sample)."""
     args = MODELS[model_key].get("sample_args", {})
     text = prompt_text.strip()
     if trigger.strip():
@@ -334,18 +363,9 @@ def diffsynth_samples(prompt_text: str, trigger: str, resolution: list[int],
     base = {"seed": SAMPLE_SEED, "steps": args.get("steps", SAMPLE_STEPS),
             "cfg": args.get("cfg", SAMPLE_GUIDANCE)}
     samples = [{"prompt": text, "ctrl_img": None, "width": width, "height": height, **base}]
-    for sub in subsets:
-        if not sub.get("control_dir"):
-            continue
-        found = _sample_caption(Path(sub["dir"]))
-        if found is None:
-            continue
-        img, caption = found
-        ctrl = next((p for p in sorted(Path(sub["control_dir"]).glob(img.stem + ".*"))), None)
-        if ctrl is not None:
-            samples.append({"prompt": caption, "ctrl_img": str(ctrl),
-                            "width": resolution[0], "height": resolution[1], **base})
-            break
+    edit = edit_sample(subsets, resolution)
+    if edit:
+        samples.append({**edit, **base})
     return samples
 
 
@@ -723,9 +743,11 @@ def finalise(job: Job, output_dir: Path, repo_id: str | None) -> None:
 
 
 def run_style_rush_training(job: Job, params: dict) -> None:
-    """One dataset in, two datasets trained: the base (style) and the synthetic
-    conversion pairs (style transfer). Fixed 5 epochs — the owner watches the
-    samples and cancels when it looks right."""
+    """One dataset in, three datasets trained together: the base (the style
+    itself), the conversion pairs (another style in, this style out) and the
+    side-by-side pairs cut from them (a reference in this style next to an
+    image to convert). Epochs follow the size of all three; the owner watches
+    the samples and cancels when it looks right."""
     project = params["project"]
     model_key = params["model"]
     trigger = (params.get("trigger") or "").strip()
@@ -745,7 +767,7 @@ def run_style_rush_training(job: Job, params: dict) -> None:
     slug = slugify(project)
     dataset_dir = pdir / "dataset"
     convert_dir = pdir / "dataset_convert"
-    restore_dir = pdir / "dataset_restore"
+    sbs_dir = pdir / "dataset_sbs"
     output_dir = pdir / "output"
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -757,7 +779,7 @@ def run_style_rush_training(job: Job, params: dict) -> None:
 
     caches = ["Cache de latents", "Cache do text encoder"] if engine != "diffsynth" else []
     job.set_phases(["Engine", "Modelos base", "Captions", "Dataset de conversão",
-                    "Dataset de restauração", "Configuração", *caches,
+                    "Dataset lado a lado", "Configuração", *caches,
                     "Treino", "Finalização"])
 
     gpu = gpu_info()
@@ -790,35 +812,45 @@ def run_style_rush_training(job: Job, params: dict) -> None:
     job.end_phase("Captions")
 
     job.start_phase("Dataset de conversão")
-    convert_target = int(overrides.get("convert_target") or sr.DEFAULT_CONVERT_TARGET)
-    convert_stats = sr.build_convert_dataset(dataset_dir, convert_dir, trigger, job,
-                                             target=convert_target)
+    convert_target = int(overrides.get("convert_target")
+                         or sr.default_convert_target(stats["items"]))
+    convert_stats = sr.build_convert_dataset(
+        dataset_dir, convert_dir, trigger, job,
+        model=overrides.get("convert_model") or atlas.DEFAULT_CONVERT_MODEL,
+        target=convert_target)
     job.extra["style_rush"] = convert_stats
     job.end_phase("Dataset de conversão")
 
-    job.start_phase("Dataset de restauração")
-    restore_stats = sr.build_restore_dataset(
-        dataset_dir, restore_dir, job, used=sr.convert_sources(convert_dir))
-    job.extra["restore"] = restore_stats
-    job.end_phase("Dataset de restauração")
+    job.start_phase("Dataset lado a lado")
+    sbs_stats = sr.build_sbs_dataset(convert_dir, sbs_dir, stats["items"], trigger, job)
+    job.extra["sbs"] = sbs_stats
+    job.end_phase("Dataset lado a lado")
 
     job.start_phase("Configuração")
-    schedule = dict(STYLE_RUSH_SCHEDULE)
+    total_items = stats["items"] + convert_stats["pairs"] + sbs_stats["pairs"]
+    schedule = suggest_schedule(model_key, total_items)
     for key in ("epochs", "num_repeats", "save_every_n_epochs"):
         if overrides.get(key):
             schedule[key] = int(overrides[key])
     tier = vram_tier(model_key, vram_gb)
     batch_size = tier.get("batch_size", 1)
     resolution = overrides.get("resolution") or model.get("resolution", [1024, 1024])
+    # latent caches are reused by file name: a new recipe restarts the slot
+    # names, and the side-by-side items are recut every run
+    shutil.rmtree(pdir / "cache" / "sbs", ignore_errors=True)
     subsets = [
         image_subset(dataset_dir, pdir / "cache" / "images", schedule["num_repeats"]),
-        image_subset(convert_dir, pdir / "cache" / "convert", schedule["num_repeats"],
+        image_subset(convert_dir, pdir / "cache" / f"convert-r{sr.RECIPE}",
+                     schedule["num_repeats"],
                      control_dir=convert_dir / "control",
                      control_resolution=CONTROL_RESOLUTION),
-        image_subset(restore_dir, pdir / "cache" / "restore", schedule["num_repeats"],
-                     control_dir=restore_dir / "control",
-                     control_resolution=CONTROL_RESOLUTION),
     ]
+    if sbs_stats["pairs"]:
+        subsets.append(image_subset(sbs_dir, pdir / "cache" / "sbs", schedule["num_repeats"],
+                                    control_dir=sbs_dir / "control",
+                                    control_resolution=sr.SBS_RESOLUTION,
+                                    mask_dir=sbs_dir / "mask",
+                                    resolution=sr.SBS_RESOLUTION))
 
     sample_path, samples = None, None
     if overrides.get("sampling", True) and supports_sampling(engine):
@@ -828,9 +860,8 @@ def run_style_rush_training(job: Job, params: dict) -> None:
         else:
             sample_path = write_sample_prompts(
                 pdir / "sample_prompts.txt", prompt_text, trigger, resolution,
-                extra=model.get("sample_args"))
+                extra=model.get("sample_args"), edit=edit_sample(subsets, resolution))
 
-    total_items = stats["items"] + convert_stats["pairs"] + restore_stats["pairs"]
     cfg = configure_run(model_key, pdir, subsets, overrides=overrides, schedule=schedule,
                         stats={"items": total_items}, vram_gb=vram_gb, resolution=resolution,
                         batch_size=batch_size, output_dir=output_dir, output_name=slug,
@@ -842,7 +873,7 @@ def run_style_rush_training(job: Job, params: dict) -> None:
         "learning_rate": cfg.get("learning_rate"),
         "epochs": schedule["epochs"], "batch_size": batch_size,
         "base": stats["items"], "convert": convert_stats["pairs"],
-        "restore": restore_stats["pairs"],
+        "sbs": sbs_stats["pairs"],
         "fp8": bool(cfg.get("fp8_base") or cfg.get("fp8_dit")),
         "blocks_to_swap": cfg.get("blocks_to_swap", 0),
     }
@@ -866,7 +897,7 @@ def run_style_rush_training(job: Job, params: dict) -> None:
             "project": project, "model": model_key, "model_label": model["label"],
             "base_model": model.get("base_model", ""),
             "mode": "style-rush", "trigger": trigger, "schedule": schedule,
-            "dataset": stats, "style_rush": convert_stats, "restore": restore_stats,
+            "dataset": stats, "style_rush": convert_stats, "sbs": sbs_stats,
             "config": {k: v for k, v in cfg.items() if isinstance(v, (str, int, float, bool))},
         }, captions=ds.captions_map(dataset_dir))
         convert = comfy_converter(model_key, job)

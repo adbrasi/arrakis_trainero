@@ -372,7 +372,7 @@ def sample_caption(dataset_dir: Path) -> str:
 
 
 #: built FROM the positive dataset, so they cannot outlive it
-DERIVED_DIRS = ("dataset_convert", "dataset_restore", "cache")
+DERIVED_DIRS = ("dataset_convert", "dataset_sbs", "cache")
 
 
 def clear_dataset(project_dir: Path, side: str) -> None:
@@ -382,13 +382,13 @@ def clear_dataset(project_dir: Path, side: str) -> None:
     in `dataset/`. Their manifests only ever verify that their own files exist,
     never where they came from — so replacing the dataset and leaving them
     behind makes the next Style Rush announce "já completo (50 pares)" and train
-    150 pairs built from images that are no longer on disk. Nothing fails, and
+    pairs built from images that are no longer on disk. Nothing fails, and
     trainero_config.json records the wrong thing as fact.
     """
     import shutil
 
-    target = project_dir / {"neg": "dataset_neg", "convert": "dataset_convert",
-                            "restore": "dataset_restore"}.get(side, "dataset")
+    target = project_dir / {"neg": "dataset_neg", "convert": "dataset_convert"}.get(
+        side, "dataset")
     shutil.rmtree(target, ignore_errors=True)
     target.mkdir(parents=True, exist_ok=True)
     if side == "pos":

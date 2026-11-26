@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from trainero import dataset as ds
 from trainero import jobs
+from trainero import atlas
 from trainero import style_rush as sr
 from trainero import project as pj
 from trainero.jobs import JobFailed
@@ -32,7 +33,7 @@ from trainero.config import (IMAGE_EXTS, VIDEO_EXTS, WEB_PORT, ensure_dirs,
                              update_state)
 from trainero.engines import is_installed
 from trainero.presets import (CAPTION_PROFILES, KIND_LABELS, LORA_KINDS, MODEL_ORDER,
-                              MODELS, STYLE_RUSH_SCHEDULE, public_presets,
+                              MODELS, public_presets,
                               recipe_schedule, style_rush_models, suggest_schedule)
 from trainero.training import (dataset_recipe, project_dir, resolve_kind, run_training,
                                slugify)
@@ -185,7 +186,7 @@ def migrate_global_trigger() -> None:
 def dataset_dir(side: str = "pos") -> Path:
     pdir = project_dir(current_project() or "projeto")
     return pdir / {"neg": "dataset_neg", "convert": "dataset_convert",
-                   "restore": "dataset_restore"}.get(side, "dataset")
+                   "sbs": "dataset_sbs"}.get(side, "dataset")
 
 
 def sample_dir() -> Path:
@@ -297,16 +298,24 @@ class Handler(SimpleHTTPRequestHandler):
             "gpu": gpu_info(),
             "hf_token": bool(hf_token()),
             "openrouter": bool(os.environ.get("OPENROUTER_API_KEY")),
+            "atlas": bool(os.environ.get(atlas.API_KEY_ENV)),
             "trigger": meta.get("trigger", ""),
             "trigger_locked": bool(meta.get("origin")),
             "origin": (meta.get("origin") or {}).get("project", ""),
             "dataset_convert": ds.inspect(dataset_dir("convert")) if project else {},
-            "dataset_restore": ds.inspect(dataset_dir("restore")) if project else {},
+            "dataset_sbs": ds.inspect(dataset_dir("sbs")) if project else {},
             "style_rush_models": style_rush_models(),
             "engines": {name: is_installed(name) for name in ("musubi", "musubi-ltx", "sd-scripts", "diffsynth", "captioner")},
         }
         if project and stats.get("items"):
-            payload["schedules"] = {key: suggest_schedule(key, stats["items"]) for key in MODEL_ORDER}
+            n = stats["items"]
+            payload["schedules"] = {key: suggest_schedule(key, n) for key in MODEL_ORDER}
+            # Style Rush trains on all three datasets, so its epochs come from
+            # what the conversion and side-by-side steps are planned to add
+            payload["default_convert_target"] = sr.default_convert_target(n)
+            planned = n + sr.default_convert_target(n) + sr.sbs_count(n)
+            payload["style_rush_schedules"] = {key: suggest_schedule(key, planned)
+                                               for key in style_rush_models()}
         if project:
             payload.update(self._kind_status(meta, stats, payload["gpu"]))
             # Krea 2 trains on its recipe, not on suggest_schedule: the panel
@@ -345,10 +354,10 @@ class Handler(SimpleHTTPRequestHandler):
             "models": public_presets(),
             "order": MODEL_ORDER,
             "caption_profiles": CAPTION_PROFILES,
-            # Style Rush ignores suggest_schedule: showing the suggested numbers
-            # in the panel would promise a run that is not the one that happens
-            "style_rush_schedule": STYLE_RUSH_SCHEDULE,
-            "default_convert_target": sr.DEFAULT_CONVERT_TARGET,
+            "convert_models": [{"key": k, "label": v["label"], "price": v["price"]}
+                               for k, v in sorted(atlas.CONVERT_MODELS.items(),
+                                                  key=lambda kv: kv[1]["price"])],
+            "default_convert_model": atlas.DEFAULT_CONVERT_MODEL,
             "lora_kinds": {k: KIND_LABELS[k] for k in LORA_KINDS},
             "expand": {"default_target": ex.DEFAULT_TARGET, "image_model": ex.IMAGE_MODEL,
                        "judge_model": ex.JUDGE_MODEL},

@@ -28,8 +28,9 @@ META_NAME = "project.json"
 
 #: everything a second model can reuse as-is. `cache/` and `output/` are absent
 #: on purpose: they are functions of the model, which is the whole reason the
-#: copy is being made.
-FORKABLE = ("dataset", "dataset_neg", "dataset_convert", "dataset_restore")
+#: copy is being made. `dataset_sbs/` is rebuilt from the conversion pairs on
+#: every Style Rush run, so copying it would copy nothing that lasts.
+FORKABLE = ("dataset", "dataset_neg", "dataset_convert")
 
 
 class ForkError(Exception):
@@ -110,7 +111,6 @@ def describe(pdir: Path) -> dict:
         "trigger": meta.get("trigger", ""),
         "items": _count_media(pdir / "dataset"),
         "convert": _count_media(pdir / "dataset_convert"),
-        "restore": _count_media(pdir / "dataset_restore"),
         "origin": (meta.get("origin") or {}).get("project", ""),
     }
 

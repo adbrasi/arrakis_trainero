@@ -1,8 +1,7 @@
-"""OpenRouter Images API client for the Style Rush synthetic dataset.
+"""OpenRouter Images API client for the expand mode.
 
-One model, one shape of request: gpt-image-2 restyling a single reference image
-at `quality: low`, which is 1K native. The endpoint rejects `size`/`resolution`
-outright, so framing is controlled through `aspect_ratio` alone.
+Each model on the endpoint declares the parameters it accepts, and framing is
+controlled through `aspect_ratio`: the endpoint rejects `size`/`resolution`.
 
 HTTP is urllib on purpose: the server venv stays free of network dependencies.
 """
@@ -17,32 +16,13 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-MODEL = "openai/gpt-image-2"
 API_URL = "https://openrouter.ai/api/v1/images"
-
-# The ratios gpt-image-2 accepts, as (label, width/height). "auto" is left out
-# on purpose: the framing has to follow the owner's image, not the model's guess.
-SUPPORTED_RATIOS = [
-    ("1:1", 1 / 1), ("3:2", 3 / 2), ("2:3", 2 / 3), ("4:3", 4 / 3),
-    ("3:4", 3 / 4), ("16:9", 16 / 9), ("9:16", 9 / 16), ("21:9", 21 / 9),
-]
 
 # The reference image is tokenised in 32x32 patches and billed at 8e-6/token, so
 # a 1024x1024 reference is 1024 tokens ($0.0082) and a 2048x2048 one costs four
 # times that. quality "low" renders at 1K regardless, so a bigger reference buys
 # nothing — it only inflates the bill and the upload.
 REFERENCE_MAX_EDGE = 1024
-
-# Measured, not derived. Three real calls at quality "low", after the reference
-# was capped at REFERENCE_MAX_EDGE:
-#   1024x1024 ref -> $0.014187   (1024 input-image + 23 prompt + 196 output tok)
-#    796x1024 ref -> $0.011975
-#    1024x683 ref -> $0.010517
-# A square source is the ceiling: at a fixed longest edge it carries the most
-# pixels, and the input image is what dominates the bill. Estimating with the
-# ceiling keeps the number shown before TREINAR from ever being a surprise.
-# (The published gpt-image-1 table would have said 0.011 — it does not apply.)
-COST_PER_IMAGE = 0.0142
 
 _REFUSAL_MARKERS = (
     "safety", "moderation", "content_policy", "content policy", "flagged", "rejected",
@@ -68,14 +48,6 @@ class AccountError(ImageGenError):
     as one more slot failure, it turns "the credit ran out at pair 20" into a
     conversion dataset silently 60% short, and the training runs to completion
     on it without a single error."""
-
-
-def aspect_ratio_for(width: int, height: int) -> str:
-    """Nearest supported aspect ratio, in log space so 4:3 and 3:4 are symmetric."""
-    if width <= 0 or height <= 0:
-        return "1:1"
-    target = math.log(width / height)
-    return min(SUPPORTED_RATIOS, key=lambda r: abs(math.log(r[1]) - target))[0]
 
 
 def to_data_url(path: Path) -> tuple[str, int, int]:
@@ -104,18 +76,6 @@ def to_data_url(path: Path) -> tuple[str, int, int]:
         im.save(buf, format="PNG")
     encoded = base64.b64encode(buf.getvalue()).decode()
     return f"data:image/png;base64,{encoded}", width, height
-
-
-def build_payload(prompt: str, data_url: str, aspect_ratio: str) -> dict:
-    return {
-        "model": MODEL,
-        "prompt": prompt,
-        "n": 1,
-        "quality": "low",
-        "moderation": "low",
-        "aspect_ratio": aspect_ratio,
-        "input_references": [{"type": "image_url", "image_url": {"url": data_url}}],
-    }
 
 
 def decode_first_image(body: dict) -> bytes:
@@ -150,13 +110,6 @@ def api_key() -> str:
     if not key:
         raise ImageGenError("defina OPENROUTER_API_KEY para gerar o dataset de conversão")
     return key
-
-
-def generate(prompt: str, image_path: Path, timeout: float = 300.0) -> tuple[bytes, float]:
-    """Restyle one image. Returns the PNG bytes and what the call cost in USD."""
-    data_url, width, height = to_data_url(image_path)
-    payload = build_payload(prompt, data_url, aspect_ratio_for(width, height))
-    return post_images(payload, timeout)
 
 
 # ---------------------------------------------------------------------------

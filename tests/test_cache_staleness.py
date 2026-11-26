@@ -108,7 +108,7 @@ class TestStaleTextEncoderCache(unittest.TestCase):
 
 class TestCachePhaseWiring(unittest.TestCase):
     """Asserting on drop_stale_te_cache alone leaves run_caches free to stop
-    calling it with every test still green — that is how the restore subset
+    calling it with every test still green — that is how a third subset once
     nearly shipped unwired."""
 
     def test_run_caches_drops_the_stale_cache_before_building(self):
@@ -184,9 +184,11 @@ class TestSubsetDirs(unittest.TestCase):
                 image_subset(root / "dataset_convert", root / "cache" / "convert", 1,
                              control_dir=root / "dataset_convert" / "control",
                              control_resolution=[1024, 1024]),
-                image_subset(root / "dataset_restore", root / "cache" / "restore", 1,
-                             control_dir=root / "dataset_restore" / "control",
-                             control_resolution=[1024, 1024]),
+                image_subset(root / "dataset_sbs", root / "cache" / "sbs", 1,
+                             control_dir=root / "dataset_sbs" / "control",
+                             control_resolution=[1248, 1248],
+                             mask_dir=root / "dataset_sbs" / "mask",
+                             resolution=[1248, 1248]),
             ]
             toml = write_dataset_toml("qwen-image", root / "dataset.toml", subsets,
                                       [1024, 1024], 1)
@@ -194,23 +196,23 @@ class TestSubsetDirs(unittest.TestCase):
             self.assertEqual(len(pairs), 3)
             self.assertEqual(pairs[0], (root / "dataset", root / "cache" / "images"))
             self.assertEqual(pairs[2],
-                             (root / "dataset_restore", root / "cache" / "restore"))
+                             (root / "dataset_sbs", root / "cache" / "sbs"))
 
 
 class TestClearDatasetDropsDerived(unittest.TestCase):
     def _project(self, root: Path) -> Path:
         pdir = root / "projeto"
-        for name in ("dataset", "dataset_neg", "dataset_convert", "dataset_restore",
+        for name in ("dataset", "dataset_neg", "dataset_convert", "dataset_sbs",
                      "cache"):
             (pdir / name).mkdir(parents=True)
         (pdir / "dataset" / "a.png").write_bytes(b"x")
         (pdir / "dataset_convert" / ".style_rush.json").write_text(
             json.dumps({"slots": {"slot_00": {"status": "ok", "source": "/velha.png"}}}))
-        (pdir / "dataset_restore" / "restore_000.png").write_bytes(b"x")
+        (pdir / "dataset_sbs" / "sbs_000.png").write_bytes(b"x")
         (pdir / "cache" / "images").mkdir()
         return pdir
 
-    def test_replacing_the_dataset_invalidates_convert_restore_and_cache(self):
+    def test_replacing_the_dataset_invalidates_convert_sbs_and_cache(self):
         """Their manifests only check that their own files exist, so a leftover
         dataset_convert reports "já completo (50 pares)" and trains pairs built
         from images that are not on disk any more — with nothing failing."""
@@ -222,7 +224,7 @@ class TestClearDatasetDropsDerived(unittest.TestCase):
 
             self.assertTrue((pdir / "dataset").exists())
             self.assertEqual(list((pdir / "dataset").iterdir()), [])
-            for derived in ("dataset_convert", "dataset_restore", "cache"):
+            for derived in ("dataset_convert", "dataset_sbs", "cache"):
                 self.assertFalse((pdir / derived).exists(), derived)
 
     def test_clearing_the_negative_side_leaves_the_rest_alone(self):
@@ -234,7 +236,7 @@ class TestClearDatasetDropsDerived(unittest.TestCase):
             clear_dataset(pdir, "neg")
 
             self.assertTrue((pdir / "dataset" / "a.png").exists())
-            for derived in ("dataset_convert", "dataset_restore", "cache"):
+            for derived in ("dataset_convert", "dataset_sbs", "cache"):
                 self.assertTrue((pdir / derived).exists(), derived)
 
     def test_the_route_delegates_instead_of_keeping_its_own_copy(self):

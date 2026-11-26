@@ -169,7 +169,7 @@ class TestStyleRushOverrides(unittest.TestCase):
         self.assertIn("target=convert_target", src)
 
     def test_the_default_target_comes_from_style_rush(self):
-        self.assertIn("sr.DEFAULT_CONVERT_TARGET", self._source())
+        self.assertIn("sr.default_convert_target(", self._source())
 
     def test_redo_captions_clears_before_the_caption_phase(self):
         src = self._source()
@@ -180,3 +180,94 @@ class TestStyleRushOverrides(unittest.TestCase):
         """No Style Rush o primário tem de ser o Gemini: é a recusa dele que
         alimenta o content_flagged da fase paga."""
         self.assertIn('mode="style-rush"', self._source())
+
+
+class TestRunStyleRush(unittest.TestCase):
+    """The whole Style Rush job with the image API faked: captions present,
+    conversion pairs bought from the fake, side-by-side cut from them, then
+    the config each engine would train on."""
+
+    def _run(self, td: Path, model_key: str, overrides: dict | None = None):
+        import io
+
+        from trainero import style_rush as sr
+        from trainero import training
+
+        pdir = td / "projects" / "p"
+        _make_dataset(pdir)
+        seen, uploaded = {"models": set()}, {}
+
+        def fake_generate(model, prompt, image, fields):
+            seen["models"].add(model)
+            buf = io.BytesIO()
+            image.save(buf, format="PNG")
+            return buf.getvalue(), 0.01
+
+        real_build = sr.build_convert_dataset
+
+        def build(*a, **kw):
+            return real_build(*a, generate=fake_generate, workers=2, **kw)
+
+        def fake_launch(mk, cfg, project_dir, job, toml_name="train.toml"):
+            uploaded["cfg"] = cfg
+            (pdir / "output" / "p.safetensors").write_bytes(b"ckpt")
+
+        job = _FakeJob()
+        params = {"project": "p", "model": model_key, "mode": "style-rush",
+                  "trigger": "arkstyle", "overrides": {"hf_upload": False, **(overrides or {})}}
+        with mock.patch.object(training, "PROJECTS_DIR", td / "projects"), \
+             mock.patch.object(training, "ensure_engine"), \
+             mock.patch.object(training, "ensure_models"), \
+             mock.patch.object(training, "run_caches"), \
+             mock.patch.object(training, "resolve", lambda mk, rel: Path("/models") / rel), \
+             mock.patch.object(training, "supports_sampling", return_value=True), \
+             mock.patch.object(training, "gpu_info",
+                               return_value={"name": "T", "vram_mb": 32768}), \
+             mock.patch.object(training.sr, "build_convert_dataset", build), \
+             mock.patch.object(training, "launch_training", fake_launch):
+            training.run_style_rush_training(job, params)
+        return pdir, job, uploaded.get("cfg"), seen
+
+    def test_three_datasets_reach_the_diffsynth_run(self):
+        from trainero.presets import suggest_schedule
+        from trainero.style_rush import SBS_RESOLUTION, sbs_count
+
+        with tempfile.TemporaryDirectory() as td:
+            pdir, job, cfg, _ = self._run(Path(td), "flux3-klein")
+            dirs = [s["dir"] for s in cfg["subsets"]]
+            self.assertEqual(dirs, [str(pdir / n) for n in
+                                    ("dataset", "dataset_convert", "dataset_sbs")])
+            sbs = cfg["subsets"][2]
+            self.assertEqual(sbs["mask_dir"], str(pdir / "dataset_sbs" / "mask"))
+            self.assertEqual(sbs["resolution"], SBS_RESOLUTION)
+            self.assertEqual(job.extra["sbs"]["pairs"], sbs_count(6))
+            # epochs follow all three datasets, not the owner's images alone
+            total = 6 + job.extra["style_rush"]["pairs"] + sbs_count(6)
+            self.assertEqual(cfg["epochs"], suggest_schedule("flux3-klein", total)["epochs"])
+            self.assertFalse(any("restaura" in p for p in job.phases))
+
+    def test_the_conversion_preview_keeps_the_control_shape(self):
+        with tempfile.TemporaryDirectory() as td:
+            pdir, _, cfg, _ = self._run(Path(td), "flux3-klein")
+            edit = cfg["samples"][1]
+            self.assertTrue(edit["ctrl_img"].startswith(str(pdir / "dataset_convert" / "control")))
+            self.assertIn("arkstyle", edit["prompt"])
+            with Image.open(edit["ctrl_img"]) as im:
+                w, h = im.size
+            self.assertAlmostEqual(edit["width"] / edit["height"], w / h, delta=0.05)
+
+    def test_musubi_trains_three_blocks_and_previews_the_conversion(self):
+        with tempfile.TemporaryDirectory() as td:
+            pdir, _, _, _ = self._run(Path(td), "flux-klein")
+            toml = (pdir / "dataset.toml").read_text()
+            self.assertEqual(toml.count("[[datasets]]"), 3)
+            self.assertIn(str(pdir / "dataset_sbs" / "control"), toml)
+            lines = (pdir / "sample_prompts.txt").read_text().splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertIn(f"--ci {pdir / 'dataset_convert' / 'control'}", lines[1])
+
+    def test_the_chosen_conversion_model_is_the_one_called(self):
+        with tempfile.TemporaryDirectory() as td:
+            model = "google/nano-banana-2-lite/edit-developer"
+            _, _, _, seen = self._run(Path(td), "flux3-klein", {"convert_model": model})
+            self.assertEqual(seen["models"], {model})
