@@ -17,7 +17,7 @@ class TestPresets(unittest.TestCase):
     def test_all_models_complete(self):
         for key in MODEL_ORDER:
             m = MODELS[key]
-            self.assertIn(m["engine"], ("musubi", "musubi-ltx", "sd-scripts"), key)
+            self.assertIn(m["engine"], ("musubi", "musubi-ltx", "sd-scripts", "diffsynth"), key)
             self.assertTrue(m["downloads"], key)
             self.assertTrue(m["model_args"], key)
             self.assertIn("network_dim", m["train"], key)
@@ -115,7 +115,8 @@ class TestTrainConfig(unittest.TestCase):
                                   Path("/tmp/ds.toml"), Path("/tmp/out"), "test", 1)
 
     def test_every_model_builds(self):
-        for key in MODEL_ORDER:
+        # diffsynth models get a run JSON instead (TestDiffsynthConfig)
+        for key in [k for k in MODEL_ORDER if MODELS[k]["engine"] != "diffsynth"]:
             cfg = self._cfg(key)
             self.assertIn("network_module", cfg, key)
             self.assertIn("max_train_epochs", cfg, key)
@@ -266,7 +267,8 @@ class TestSamplePrompts(unittest.TestCase):
         (qwen/flux/wan) or run their own CFG scheme (ideogram4)."""
         from trainero.presets import MODEL_ORDER, MODELS
 
-        carriers = [k for k in MODEL_ORDER if "sample_args" in MODELS[k]]
+        carriers = [k for k in MODEL_ORDER
+                    if "sample_args" in MODELS[k] and MODELS[k]["engine"] == "musubi"]
         self.assertEqual(carriers, ["krea2"])
 
     def test_write_creates_single_line_file(self):

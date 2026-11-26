@@ -303,7 +303,7 @@ class Handler(SimpleHTTPRequestHandler):
             "dataset_convert": ds.inspect(dataset_dir("convert")) if project else {},
             "dataset_restore": ds.inspect(dataset_dir("restore")) if project else {},
             "style_rush_models": style_rush_models(),
-            "engines": {name: is_installed(name) for name in ("musubi", "musubi-ltx", "sd-scripts", "captioner")},
+            "engines": {name: is_installed(name) for name in ("musubi", "musubi-ltx", "sd-scripts", "diffsynth", "captioner")},
         }
         if project and stats.get("items"):
             payload["schedules"] = {key: suggest_schedule(key, stats["items"]) for key in MODEL_ORDER}

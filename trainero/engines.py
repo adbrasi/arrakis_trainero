@@ -129,7 +129,7 @@ def supports_sampling(engine: str) -> bool:
     checked by reading their sources — cheaper and safer than running the
     trainer with a flag it may reject.
     """
-    if engine == "musubi":
+    if engine in ("musubi", "diffsynth"):  # diffsynth: our own trainer samples
         return True
     root = engine_dir(engine)
     if not root.exists():

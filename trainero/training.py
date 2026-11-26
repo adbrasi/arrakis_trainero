@@ -8,6 +8,8 @@ Engines differ in invocation only:
   musubi      accelerate launch src/musubi_tuner/<arch>_train_network.py --config_file
   musubi-ltx  CLI args at repo root (the fork predates --config_file everywhere)
   sd-scripts  accelerate launch anima_train_network.py --config_file (cache built in)
+  diffsynth   accelerate launch trainero/trainers/<trainer> --config train_run.json
+              (our loop on DiffSynth-Studio; captions encoded inside the run)
 """
 
 from __future__ import annotations
@@ -73,15 +75,26 @@ def _toml_lines(d: dict) -> list[str]:
 
 def image_subset(dataset_dir: Path, cache_dir: Path, num_repeats: int,
                  control_dir: Path | None = None,
-                 control_resolution: list[int] | None = None) -> dict:
+                 control_resolution: list[int] | None = None,
+                 mask_dir: Path | None = None,
+                 resolution: list[int] | None = None) -> dict:
+    """One dataset of a run.
+
+    `resolution` is this subset's pixel budget (w*h) when it differs from the
+    run's; `mask_dir` holds a same-stem mask per image (white = learn, black =
+    ignore). Masks only reach the loss on diffsynth: musubi's dataset config
+    has no per-dataset mask, so there the subset trains unmasked.
+    """
     return {"dir": dataset_dir, "cache": cache_dir, "num_repeats": num_repeats,
             "media": "image", "control_dir": control_dir,
-            "control_resolution": control_resolution}
+            "control_resolution": control_resolution,
+            "mask_dir": mask_dir, "resolution": resolution}
 
 
 def video_subset(dataset_dir: Path, cache_dir: Path, num_repeats: int) -> dict:
     return {"dir": dataset_dir, "cache": cache_dir, "num_repeats": num_repeats,
-            "media": "video", "control_dir": None, "control_resolution": None}
+            "media": "video", "control_dir": None, "control_resolution": None,
+            "mask_dir": None, "resolution": None}
 
 
 def write_dataset_toml(model_key: str, path: Path, subsets: list[dict],
@@ -137,6 +150,8 @@ def write_dataset_toml(model_key: str, path: Path, subsets: list[dict],
                 "cache_directory": str(sub["cache"]),
                 "num_repeats": sub["num_repeats"],
             }
+            if sub.get("resolution"):
+                block["resolution"] = list(sub["resolution"])
             if sub.get("control_dir"):
                 block["control_directory"] = str(sub["control_dir"])
                 block["control_resolution"] = sub.get("control_resolution") or CONTROL_RESOLUTION
@@ -289,6 +304,132 @@ def write_train_toml(cfg: dict, path: Path) -> Path:
     return path
 
 
+# ---------------------------------------------------------------------------
+# DiffSynth (FLUX 3 Klein): one JSON carries the datasets, the samples and the
+# hyperparameters to trainero/trainers/<trainer>, which owns the loop.
+# ---------------------------------------------------------------------------
+
+TRAINERS_DIR = Path(__file__).resolve().parent / "trainers"
+
+
+def _sample_caption(directory: Path) -> tuple[Path, str] | None:
+    """The first image of a directory that has a caption, with that caption."""
+    for img in sorted(directory.iterdir()) if directory.is_dir() else []:
+        cap = img.with_suffix(".txt")
+        if img.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".bmp") and cap.exists():
+            return img, cap.read_text(encoding="utf-8").strip()
+    return None
+
+
+def diffsynth_samples(prompt_text: str, trigger: str, resolution: list[int],
+                      model_key: str, subsets: list[dict]) -> list[dict]:
+    """The preview list: the wide text-to-image prompt every model renders, plus
+    one edit when the run trains an edit task — the first pair's control and
+    caption, so the owner watches the conversion itself improve."""
+    args = MODELS[model_key].get("sample_args", {})
+    text = prompt_text.strip()
+    if trigger.strip():
+        text = f"{trigger.strip()}, {text}"
+    width, height = sample_resolution(resolution)
+    base = {"seed": SAMPLE_SEED, "steps": args.get("steps", SAMPLE_STEPS),
+            "cfg": args.get("cfg", SAMPLE_GUIDANCE)}
+    samples = [{"prompt": text, "ctrl_img": None, "width": width, "height": height, **base}]
+    for sub in subsets:
+        if not sub.get("control_dir"):
+            continue
+        found = _sample_caption(Path(sub["dir"]))
+        if found is None:
+            continue
+        img, caption = found
+        ctrl = next((p for p in sorted(Path(sub["control_dir"]).glob(img.stem + ".*"))), None)
+        if ctrl is not None:
+            samples.append({"prompt": caption, "ctrl_img": str(ctrl),
+                            "width": resolution[0], "height": resolution[1], **base})
+            break
+    return samples
+
+
+def build_diffsynth_config(model_key: str, overrides: dict, schedule: dict, stats: dict,
+                           vram_gb: float, subsets: list[dict], resolution: list[int],
+                           output_dir: Path, output_name: str, cache_dir: Path,
+                           samples: list[dict] | None) -> dict:
+    """The run JSON for the DiffSynth trainer (see trainers/flux3_diffsynth.py).
+
+    Precedence as everywhere else: preset < VRAM tier < the owner's overrides.
+    """
+    model = MODELS[model_key]
+    tier = vram_tier(model_key, vram_gb)
+    train = dict(model["train"])
+    net_type = overrides.get("net_type", "lora")
+    if net_type not in net_types_for(model_key):
+        raise JobFailed(f"{model['label']} não suporta rede {net_type}")
+    if overrides.get("loraplus"):
+        raise JobFailed(f"LoRA+ não existe no treino do {model['label']}")
+    for key in ("network_dim", "network_alpha", "learning_rate"):
+        if key in overrides and overrides[key] not in (None, ""):
+            try:
+                train[key] = float(overrides[key]) if key == "learning_rate" else int(overrides[key])
+            except (TypeError, ValueError):
+                raise JobFailed(f"valor inválido para {key}: {overrides[key]!r}")
+
+    te_dir = resolve(model_key, model["model_args"]["text_encoder"])
+    est_steps = max(1, stats.get("items", 1)) * schedule["num_repeats"] * schedule["epochs"]
+    return {
+        "model": {
+            "dit": str(resolve(model_key, model["model_args"]["dit"])),
+            "vae": str(resolve(model_key, model["model_args"]["vae"])),
+            "text_encoder": str(te_dir),
+            "text_encoder_files": sorted(str(p) for p in te_dir.glob("*.safetensors")),
+        },
+        "subsets": [{
+            "dir": str(sub["dir"]),
+            "num_repeats": int(sub["num_repeats"]),
+            "control_dir": str(sub["control_dir"]) if sub.get("control_dir") else None,
+            "mask_dir": str(sub["mask_dir"]) if sub.get("mask_dir") else None,
+            "resolution": list(sub.get("resolution") or resolution),
+        } for sub in subsets],
+        "caption_cache": str(cache_dir),
+        "epochs": schedule["epochs"],
+        "save_every_n_epochs": schedule["save_every_n_epochs"],
+        "sample_every_n_epochs": schedule.get("sample_every_n_epochs", 1),
+        "network_dim": train["network_dim"],
+        "network_alpha": train["network_alpha"],
+        "learning_rate": train["learning_rate"],
+        "betas": train.get("betas", [0.9, 0.999]),
+        "weight_decay": train.get("weight_decay", 0.01),
+        "warmup_steps": min(train.get("max_warmup_steps", 200), round(0.05 * est_steps)),
+        "seed": 42,
+        "output_dir": str(output_dir),
+        "output_name": output_name,
+        "gradient_checkpointing_offload": bool(tier["train"].get("gradient_checkpointing_offload")),
+        "fp8_dit": bool(tier["train"].get("fp8_dit")),
+        "samples": samples or [],
+        "sample_at_first": True,
+        "negative_prompt": "",
+    }
+
+
+def configure_run(model_key: str, pdir: Path, subsets: list[dict], *, overrides: dict,
+                  schedule: dict, stats: dict, vram_gb: float, resolution: list[int],
+                  batch_size: int, output_dir: Path, output_name: str,
+                  sample_path: Path | None = None, samples: list[dict] | None = None,
+                  ltx_cfg: dict | None = None, recipe: dict | None = None) -> dict:
+    """The resolved train config for whichever engine trains this model.
+
+    musubi and sd-scripts read the datasets from dataset.toml, written here;
+    the DiffSynth trainer gets them inside its own run JSON.
+    """
+    if MODELS[model_key]["engine"] == "diffsynth":
+        return build_diffsynth_config(model_key, overrides, schedule, stats, vram_gb, subsets,
+                                      resolution, output_dir, output_name,
+                                      pdir / "cache" / "captions", samples)
+    dataset_toml = write_dataset_toml(model_key, pdir / "dataset.toml", subsets,
+                                      resolution, batch_size, ltx_cfg)
+    return build_train_config(model_key, overrides, schedule, stats, vram_gb,
+                              dataset_toml, output_dir, output_name, batch_size,
+                              sample_prompts=sample_path, recipe=recipe)
+
+
 def _cli_args(cfg: dict) -> list[str]:
     out: list[str] = []
     for k, v in cfg.items():
@@ -319,7 +460,7 @@ def _script(engine: str, name: str) -> str:
 def run_caches(model_key: str, dataset_toml: Path, vram_gb: float, job: Job) -> None:
     model = MODELS[model_key]
     engine = model["engine"]
-    if engine == "sd-scripts":
+    if engine in ("sd-scripts", "diffsynth"):
         return  # cache is built into the training run
     tier = vram_tier(model_key, vram_gb)
     edir = engine_dir(engine)
@@ -462,7 +603,13 @@ def launch_training(model_key: str, cfg: dict, pdir: Path, job: Job, toml_name: 
     edir = engine_dir(engine)
     accel = str(venv_bin(engine, "accelerate"))
 
-    if engine == "musubi-ltx":
+    if engine == "diffsynth":
+        run_json = pdir / "train_run.json"
+        run_json.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+        cmd = [accel, "launch", "--num_cpu_threads_per_process", "1",
+               "--mixed_precision", "bf16", str(TRAINERS_DIR / model["trainer"]),
+               "--config", str(run_json)]
+    elif engine == "musubi-ltx":
         script = _script(engine, "ltx2_train_network.py")
         ltx = model["ltx"]
         cfg = dict(cfg)
@@ -587,7 +734,8 @@ def run_style_rush_training(job: Job, params: dict) -> None:
     if model_key not in style_rush_models():
         raise JobFailed(
             f"{MODELS[model_key]['label']} não aceita control image — o Style Rush precisa "
-            f"de um modelo que suporte (Flux Klein ou Qwen Image Edit)")
+            f"de um modelo que suporte "
+            f"({', '.join(MODELS[k]['label'] for k in style_rush_models())})")
     if not trigger:
         raise JobFailed("defina a trigger word antes de treinar no modo Style Rush")
 
@@ -607,9 +755,10 @@ def run_style_rush_training(job: Job, params: dict) -> None:
     if stats["videos"]:
         raise JobFailed("Style Rush é só para datasets de imagem")
 
+    caches = ["Cache de latents", "Cache do text encoder"] if engine != "diffsynth" else []
     job.set_phases(["Engine", "Modelos base", "Captions", "Dataset de conversão",
-                    "Dataset de restauração", "Configuração", "Cache de latents",
-                    "Cache do text encoder", "Treino", "Finalização"])
+                    "Dataset de restauração", "Configuração", *caches,
+                    "Treino", "Finalização"])
 
     gpu = gpu_info()
     vram_gb = gpu.get("vram_mb", 24576) / 1024
@@ -670,20 +819,22 @@ def run_style_rush_training(job: Job, params: dict) -> None:
                      control_dir=restore_dir / "control",
                      control_resolution=CONTROL_RESOLUTION),
     ]
-    dataset_toml = write_dataset_toml(model_key, pdir / "dataset.toml", subsets,
-                                      resolution, batch_size)
 
-    sample_path = None
+    sample_path, samples = None, None
     if overrides.get("sampling", True) and supports_sampling(engine):
-        sample_path = write_sample_prompts(
-            pdir / "sample_prompts.txt",
-            overrides.get("sample_prompt") or SAMPLE_PROMPT, trigger, resolution,
-            extra=model.get("sample_args"))
+        prompt_text = overrides.get("sample_prompt") or SAMPLE_PROMPT
+        if engine == "diffsynth":
+            samples = diffsynth_samples(prompt_text, trigger, resolution, model_key, subsets)
+        else:
+            sample_path = write_sample_prompts(
+                pdir / "sample_prompts.txt", prompt_text, trigger, resolution,
+                extra=model.get("sample_args"))
 
     total_items = stats["items"] + convert_stats["pairs"] + restore_stats["pairs"]
-    cfg = build_train_config(model_key, overrides, schedule, {"items": total_items},
-                             vram_gb, dataset_toml, output_dir, slug, batch_size,
-                             sample_prompts=sample_path)
+    cfg = configure_run(model_key, pdir, subsets, overrides=overrides, schedule=schedule,
+                        stats={"items": total_items}, vram_gb=vram_gb, resolution=resolution,
+                        batch_size=batch_size, output_dir=output_dir, output_name=slug,
+                        sample_path=sample_path, samples=samples)
     job.extra["schedule"] = schedule
     job.extra["config_summary"] = {
         "network_module": cfg.get("network_module"),
@@ -692,12 +843,13 @@ def run_style_rush_training(job: Job, params: dict) -> None:
         "epochs": schedule["epochs"], "batch_size": batch_size,
         "base": stats["items"], "convert": convert_stats["pairs"],
         "restore": restore_stats["pairs"],
-        "fp8": bool(cfg.get("fp8_base")), "blocks_to_swap": cfg.get("blocks_to_swap", 0),
+        "fp8": bool(cfg.get("fp8_base") or cfg.get("fp8_dit")),
+        "blocks_to_swap": cfg.get("blocks_to_swap", 0),
     }
     job.log(f"Config: {json.dumps(job.extra['config_summary'], ensure_ascii=False)}")
     job.end_phase("Configuração")
 
-    run_caches(model_key, dataset_toml, vram_gb, job)
+    run_caches(model_key, pdir / "dataset.toml", vram_gb, job)
 
     watcher = None
     repo_id = None
@@ -829,7 +981,7 @@ def run_training(job: Job, params: dict) -> None:
         raise JobFailed("dataset vazio")
 
     phases = ["Engine", "Modelos base", "Configuração"]
-    if engine != "sd-scripts":
+    if engine not in ("sd-scripts", "diffsynth"):
         phases += ["Cache de latents", "Cache do text encoder"]
     phases += ["Treino", "Finalização"]
     job.set_phases(phases)
@@ -882,7 +1034,7 @@ def run_training(job: Job, params: dict) -> None:
             resolution = [w, h]
         except (ValueError, KeyError):
             raise JobFailed(f"resolução LTX inválida: {ltx_cfg.get('resolution')!r} (use LxAxF, ex. 768x512x81)")
-    sample_path = None
+    sample_path, sample_text = None, None
     if overrides.get("sampling", True) and supports_sampling(engine):
         frames = None
         if model["media"] == "video":
@@ -909,11 +1061,16 @@ def run_training(job: Job, params: dict) -> None:
             if prompt_text:
                 job.log(f"Sem trigger word — o sample usa uma caption do dataset: "
                         f"{prompt_text[:80]}")
-        sample_path = write_sample_prompts(
-            pdir / "sample_prompts.txt",
-            prompt_text or SAMPLE_PROMPT,
-            sample_trigger, resolution, frames, extra=model.get("sample_args"))
-        job.log(f"Samples a cada época: {sample_path}")
+        if engine == "diffsynth":
+            # the list goes into the run JSON once the subsets are known
+            sample_text = (prompt_text or SAMPLE_PROMPT, sample_trigger)
+            job.log("Samples a cada época (lista no train_run.json)")
+        else:
+            sample_path = write_sample_prompts(
+                pdir / "sample_prompts.txt",
+                prompt_text or SAMPLE_PROMPT,
+                sample_trigger, resolution, frames, extra=model.get("sample_args"))
+            job.log(f"Samples a cada época: {sample_path}")
     elif overrides.get("sampling", True):
         job.log(f"⚠ engine {engine} não tem --sample_prompts — sampling desligado.")
 
@@ -935,18 +1092,21 @@ def run_training(job: Job, params: dict) -> None:
     if stats.get("videos"):
         subsets.append(video_subset(dataset_dir, pdir / "cache" / "videos",
                                     schedule["num_repeats"]))
-    dataset_toml = write_dataset_toml(model_key, pdir / "dataset.toml", subsets,
-                                      resolution, batch_size, ltx_cfg)
-    cfg = build_train_config(model_key, overrides, schedule, train_stats, vram_gb,
-                             dataset_toml, output_dir, slug, batch_size,
-                             sample_prompts=sample_path, recipe=recipe)
+    samples = diffsynth_samples(*sample_text, resolution, model_key, subsets) \
+        if sample_text else None
+    cfg = configure_run(model_key, pdir, subsets, overrides=overrides, schedule=schedule,
+                        stats=train_stats, vram_gb=vram_gb, resolution=resolution,
+                        batch_size=batch_size, output_dir=output_dir, output_name=slug,
+                        sample_path=sample_path, samples=samples, ltx_cfg=ltx_cfg,
+                        recipe=recipe)
     job.extra["schedule"] = schedule
     job.extra["config_summary"] = {
         "network_module": cfg.get("network_module"),
         "network_dim": cfg.get("network_dim"), "network_alpha": cfg.get("network_alpha"),
         "learning_rate": cfg.get("learning_rate"),
         "epochs": schedule["epochs"], "batch_size": batch_size,
-        "fp8": bool(cfg.get("fp8_base")), "blocks_to_swap": cfg.get("blocks_to_swap", 0),
+        "fp8": bool(cfg.get("fp8_base") or cfg.get("fp8_dit")),
+        "blocks_to_swap": cfg.get("blocks_to_swap", 0),
     }
     if recipe:
         job.extra["config_summary"]["kind"] = kind
@@ -956,7 +1116,7 @@ def run_training(job: Job, params: dict) -> None:
     job.log(f"Config: {json.dumps(job.extra['config_summary'], ensure_ascii=False)}")
     job.end_phase("Configuração")
 
-    run_caches(model_key, dataset_toml, vram_gb, job)
+    run_caches(model_key, pdir / "dataset.toml", vram_gb, job)
 
     # HuggingFace repo + watcher (default ON)
     watcher = None

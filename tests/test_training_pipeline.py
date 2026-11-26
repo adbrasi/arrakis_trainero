@@ -61,6 +61,7 @@ class TestRunTrainingLora(unittest.TestCase):
         uploaded = {}
 
         def fake_launch(mk, cfg, project_dir, job, toml_name="train.toml"):
+            uploaded["cfg"] = cfg
             (Path(cfg["output_dir"]) / "p-000001.safetensors").write_bytes(b"ckpt")
 
         def fake_upload_run_files(repo_id, job, info, captions=None):
@@ -132,6 +133,22 @@ class TestRunTrainingLora(unittest.TestCase):
             toml = (pdir / "dataset.toml").read_text()
             self.assertIn("[[datasets.subsets]]", toml)
             self.assertNotIn("Cache de latents", job.phases)
+
+    def test_flux3_klein_trains_from_a_run_json(self):
+        """FLUX 3 Klein trains on DiffSynth through our own loop: no
+        dataset.toml, no cache phases, everything the trainer reads in one dict."""
+        with tempfile.TemporaryDirectory() as td:
+            pdir, job, uploaded = self._run(Path(td), "flux3-klein")
+            cfg = uploaded["cfg"]
+            self.assertTrue(list((pdir / "output").glob("*.safetensors")))
+            self.assertFalse((pdir / "dataset.toml").exists())
+            self.assertNotIn("Cache de latents", job.phases)
+            self.assertEqual(cfg["subsets"][0]["dir"], str(pdir / "dataset"))
+            self.assertIsNone(cfg["subsets"][0]["control_dir"])
+            self.assertEqual((cfg["network_dim"], cfg["betas"]), (32, [0.9, 0.95]))
+            self.assertEqual(len(cfg["samples"]), 1)  # no control subset, no edit sample
+            self.assertTrue(cfg["samples"][0]["prompt"].startswith("anime loven, "))
+            self.assertEqual(cfg["output_name"], "p")
 
 
 if __name__ == "__main__":

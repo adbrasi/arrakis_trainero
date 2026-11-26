@@ -42,6 +42,14 @@ ENGINES = {
         "install": "requirements",  # pip install -r requirements.txt (installs '.')
         "script_prefix": "",
     },
+    "diffsynth": {
+        # Library only: the training loop is trainero/trainers/flux3_diffsynth.py
+        "repo": "https://github.com/modelscope/DiffSynth-Studio.git",
+        "branch": "main",
+        "dir": "DiffSynth-Studio",
+        "install": "package",
+        "script_prefix": "",
+    },
     "captioner": {
         "repo": "https://github.com/adbrasi/data_araknideo.git",
         "branch": "main",
@@ -222,6 +230,53 @@ MODELS = {
             {"min_gb": 30, "train": {"fp8_base": True, "fp8_scaled": True}},
             {"min_gb": 22, "train": {"fp8_base": True, "fp8_scaled": True, "blocks_to_swap": 8}},
             {"min_gb": 0, "train": {"fp8_base": True, "fp8_scaled": True, "blocks_to_swap": 16}},
+        ],
+    },
+    "flux3-klein": {
+        # FLUX 3 Image Klein, the undistilled Base checkpoint (5.6B). No musubi
+        # support exists, so it trains through DiffSynth-Studio with our own
+        # loop (trainero/trainers/flux3_diffsynth.py). LoRAs load on Base and
+        # on the 16-step distilled model alike (BFL: scale ~0.75 there).
+        "label": "FLUX 3 Klein",
+        "base_model": "black-forest-labs/flux-3-image-klein-base",
+        "group": "imagem",
+        "media": "image",
+        "engine": "diffsynth",
+        "trainer": "flux3_diffsynth.py",  # in trainero/trainers/
+        "downloads": [
+            ("black-forest-labs/flux-3-image-klein-base", "model.safetensors", "model.safetensors"),
+            ("black-forest-labs/flux-3-image-klein-base", "vae/", "vae/"),
+            ("black-forest-labs/flux-3-image-klein-base", "text_encoder/", "text_encoder/"),
+        ],
+        "model_args": {
+            "dit": "model.safetensors",
+            "vae": "vae/diffusion_pytorch_model.safetensors",
+            # a directory: the two weight shards and the processor files
+            "text_encoder": "text_encoder",
+        },
+        # BFL's LoRA guide (docs.bfl.ml/flux_3/flux3_image_klein.md): rank 32,
+        # AdamW betas (0.9, 0.95), lr 1e-4, constant after warmup.
+        "train": {
+            "network_dim": 32, "network_alpha": 32,
+            "learning_rate": 1e-4, "optimizer_type": "adamw", "lr_scheduler": "constant_with_warmup",
+            "betas": [0.9, 0.95], "weight_decay": 0.01, "max_warmup_steps": 200,
+        },
+        # Base samples at CFG 3.5; BFL uses 50 steps, 28 is the time we spend
+        # on a preview every epoch.
+        "sample_args": {"cfg": 3.5, "steps": 28},
+        "resolution": [1024, 1024],
+        "supports_control": True,   # reference image = edit_image
+        "target_steps": 3000,
+        "net_types": ["lora"],
+        # The text encoder never shares the card with the DiT: every caption is
+        # encoded once before training and the encoder is freed. What is left
+        # is the 11 GB bf16 DiT plus activations, which a 24 GB card holds at
+        # 1 MP target + 1 MP reference. Below that, activations move to the CPU,
+        # and only the smallest cards store the DiT in fp8.
+        "vram_tiers": [
+            {"min_gb": 20, "train": {}},
+            {"min_gb": 14, "train": {"gradient_checkpointing_offload": True}},
+            {"min_gb": 0, "train": {"gradient_checkpointing_offload": True, "fp8_dit": True}},
         ],
     },
     "qwen-image": {
@@ -413,7 +468,8 @@ MODELS = {
     },
 }
 
-MODEL_ORDER = ["krea2", "anima", "flux-klein", "qwen-image", "qwen-image-edit", "ideogram", "ltx-23", "wan-22"]
+MODEL_ORDER = ["krea2", "anima", "flux-klein", "flux3-klein", "qwen-image", "qwen-image-edit",
+               "ideogram", "ltx-23", "wan-22"]
 
 # Network-type availability. LoRA+ rides on standard LoRA only.
 # DoRA is not implemented by any of the chosen backends (musubi has LoRA/LoHa/
