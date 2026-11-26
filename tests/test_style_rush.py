@@ -15,9 +15,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from trainero.atlas import (AccountError, ImageGenError, RefusedError,
                                RetriableError, output_frame)
 from trainero.jobs import JobFailed
-from trainero.style_rush import (ATTEMPT_MULTIPLIER, CAPTION_TEMPLATE, MANIFEST_NAME,
+from trainero.style_rush import (ATTEMPT_MULTIPLIER, MANIFEST_NAME,
                                  MIN_CONVERT_TARGET, RECIPE,
                                  attempt_at, attempt_order, build_convert_dataset,
+                                 convert_caption,
                                  build_sbs_dataset, compose_sbs, content_flagged,
                                  crop_to_ratio, default_convert_target, fit_output,
                                  load_style_prompts, plan_attempts, sbs_count)
@@ -174,6 +175,16 @@ class TestConvertTemplate(unittest.TestCase):
             self.assertIn(constraints, self._prompt(i))
 
 
+class TestConvertCaption(unittest.TestCase):
+    def test_a_trigger_that_already_says_style_is_not_doubled(self):
+        self.assertEqual(convert_caption("animeka style"),
+                         "convert the style of this image to the animeka style")
+
+    def test_a_bare_trigger_gets_the_word_style(self):
+        self.assertEqual(convert_caption("makima"),
+                         "convert the style of this image to the makima style")
+
+
 class TestPlanAttempts(unittest.TestCase):
     @staticmethod
     def _imgs(n):
@@ -318,7 +329,7 @@ class TestBuildConvertDataset(unittest.TestCase):
             self.assertEqual(len(targets), self.TARGET)
             self.assertEqual(targets, controls)
             self.assertEqual(next(convert.glob("slot_*.txt")).read_text(),
-                             CAPTION_TEMPLATE.format(trigger="makima"))
+                             convert_caption("makima"))
             self.assertEqual(json.loads((convert / MANIFEST_NAME).read_text())["recipe"], RECIPE)
 
     def test_the_chosen_model_is_the_one_called(self):
@@ -639,7 +650,7 @@ class TestSideBySide(unittest.TestCase):
                 self.assertTrue((sbs / "control" / f"{name}.png").exists())
                 self.assertTrue((sbs / "mask" / f"{name}.png").exists())
                 self.assertEqual((sbs / f"{name}.txt").read_text(),
-                                 CAPTION_TEMPLATE.format(trigger="makima"))
+                                 convert_caption("makima"))
 
     def test_each_pair_of_pictures_is_used_both_ways(self):
         """'O mesmo acontece vice-versa': A|B' e B|A'."""

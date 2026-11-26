@@ -53,7 +53,15 @@ ATTEMPT_MULTIPLIER = 3
 # Calls are slow and independent. The budget reservation in
 # build_convert_dataset is what makes raising this safe.
 CONVERT_WORKERS = int(os.environ.get("CONVERT_WORKERS", "8"))
-CAPTION_TEMPLATE = "convert the style of this image to the {trigger} style"
+
+
+def convert_caption(trigger: str) -> str:
+    """The one instruction every conversion and side-by-side item is captioned
+    with. Triggers are often already "<name> style"; that one is not doubled."""
+    trigger = trigger.strip()
+    suffix = "" if trigger.lower().endswith("style") else " style"
+    return f"convert the style of this image to the {trigger}{suffix}"
+
 PROMPTS_FILE = REPO_DIR / "data" / "style_prompts.txt"
 
 # The instruction that wraps every style descriptor. It lives here, once,
@@ -379,7 +387,7 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
     control_dir.mkdir(parents=True, exist_ok=True)
     manifest = _load_manifest(convert_dir)
     manifest["recipe"] = RECIPE
-    caption = CAPTION_TEMPLATE.format(trigger=trigger)
+    caption = convert_caption(trigger)
 
     lock = threading.Lock()
     totals = {"pairs": 0, "refused": 0, "failed": 0, "cost": 0.0}
@@ -663,7 +671,7 @@ def build_sbs_dataset(convert_dir: Path, sbs_dir: Path, n_images: int, trigger: 
     <name>.png          [original A | original B]   the target
     control/<name>.png  [original A | converted B]  what the model is given
     mask/<name>.png     black over A, white over B  where the loss looks
-    <name>.txt          CAPTION_TEMPLATE, the same instruction as the conversion pairs
+    <name>.txt          convert_caption, the same instruction as the conversion pairs
 
     Local and deterministic, so it is rebuilt from scratch every run: that
     keeps it in step with the conversion pairs it is cut from.
@@ -687,7 +695,7 @@ def build_sbs_dataset(convert_dir: Path, sbs_dir: Path, n_images: int, trigger: 
 
     for sub in ("control", "mask"):
         (sbs_dir / sub).mkdir(parents=True, exist_ok=True)
-    caption = CAPTION_TEMPLATE.format(trigger=trigger)
+    caption = convert_caption(trigger)
     for i, (left, right) in enumerate(plan):
         job.check_cancel()
         with Image.open(left["target"]) as a, Image.open(right["target"]) as b, \
