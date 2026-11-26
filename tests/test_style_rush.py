@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -183,6 +184,23 @@ class TestConvertCaption(unittest.TestCase):
     def test_a_bare_trigger_gets_the_word_style(self):
         self.assertEqual(convert_caption("makima"),
                          "convert the style of this image to the makima style")
+
+
+class TestMatchColours(unittest.TestCase):
+    def test_a_colour_drift_is_pulled_back_to_the_original(self):
+        """Dark red that came back light red, a tint that came back washed out:
+        a global drift of the palette is undone."""
+        import numpy as np
+
+        from trainero.style_rush import match_colours
+
+        rng = np.random.default_rng(3)
+        ref = rng.integers(20, 200, (64, 96, 3)).astype(np.float64)
+        drift = np.clip(ref * [1.3, 0.8, 0.9] + [30, 5, -10], 0, 255).astype(np.uint8)
+        out = np.asarray(match_colours(Image.fromarray(drift), Image.fromarray(ref.astype(np.uint8))),
+                         dtype=np.float64)
+        self.assertLess(np.abs(out - ref).mean(), 2.0)
+        self.assertGreater(np.abs(drift - ref).mean(), 15.0)
 
 
 class TestPlanAttempts(unittest.TestCase):
@@ -370,16 +388,31 @@ class TestBuildConvertDataset(unittest.TestCase):
         """Trocar os dois ensina o LoRA a conversao inversa."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            base = _make_dataset(root, 20)
+            base = root / "dataset"
+            base.mkdir()
+            rng = np.random.default_rng(5)
+            for k in range(20):      # textured originals: a flat one has no palette to match
+                Image.fromarray(rng.integers(0, 255, (SOURCE_SIZE[1], SOURCE_SIZE[0], 3),
+                                             dtype=np.uint8)).save(base / f"img_{k:03d}.png")
+                (base / f"img_{k:03d}.txt").write_text("makima, a girl")
             convert = root / "dataset_convert"
-            build_convert_dataset(base, convert, "makima", _FakeJob(),
-                                  generate=_ok, workers=2, target=self.TARGET)
+            def two_halves(model, prompt, image, fields):
+                im = Image.new("RGB", image.size, (255, 0, 0))
+                im.paste((0, 0, 255), (image.size[0] // 2, 0, image.size[0], image.size[1]))
+                buf = io.BytesIO()
+                im.save(buf, format="PNG")
+                return buf.getvalue(), 0.011
 
+            build_convert_dataset(base, convert, "makima", _FakeJob(),
+                                  generate=two_halves, workers=2, target=self.TARGET)
+
+            # the model's picture is two flat halves, the original is noise. Colours
+            # are matched to the original, the drawing is what identifies it
             pair = sorted(convert.glob("slot_*.png"))[0]
             with Image.open(convert / "control" / pair.name) as im:
-                self.assertEqual(im.convert("RGB").getpixel((0, 0)), GENERATED)
+                self.assertEqual(len(im.convert("RGB").getcolors(1 << 24)), 2)
             with Image.open(pair) as im:
-                self.assertNotEqual(im.convert("RGB").getpixel((0, 0)), GENERATED)
+                self.assertGreater(len(im.convert("RGB").getcolors(1 << 24)), 100)
 
     def test_a_refusal_keeps_going_until_the_target_is_met(self):
         with tempfile.TemporaryDirectory() as td:

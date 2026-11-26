@@ -1,5 +1,5 @@
 # Server venv only — training engines get their own venvs (see trainero/engines.py)
 huggingface_hub[hf_xet]>=0.31.4,<2.0
 pillow>=10.0
-# the test suite builds its fixture images with it
+# Style Rush colour matching (style_rush.match_colours); also the test fixtures
 numpy>=1.26

@@ -83,17 +83,22 @@ CONVERT_PROMPT_TEMPLATE = (
     "The characters must still be clearly the same characters.\n\n"
     "Keep everything else exactly as it is:\n"
     "- The same scene: the same characters, clothing, hair, accessories, objects "
-    "and background elements. Add nothing, remove nothing.\n"
+    "and background elements, and any text printed on the picture (subtitles, "
+    "credits, logos, signs) in the same place. Add nothing, remove nothing.\n"
     "- The same composition: same framing and camera angle, every element in "
     "the same place and at about the same size, the picture filling the whole "
     "canvas edge to edge. Do not crop, zoom, pad or extend it.\n"
     "- The same pose, action, expression and gaze direction for every character.\n"
-    "- The same colours: every element keeps its own colour, and the picture "
-    "keeps its overall palette, saturation and any colour tint or filter. Do not "
-    "recolour anything.\n"
-    "- The same lighting: same light direction, brightness, contrast, time of "
-    "day, shadows, highlights and glows.\n\n"
-    "No text, logos, signatures, borders or frames."
+    "- The same colours: every element keeps its own hue, darkness and "
+    "saturation (a dark red stays dark red, a muted colour stays muted), and the "
+    "picture keeps its overall palette and any colour tint or filter.\n"
+    "- The same lighting, area by area: what lies in shadow stays in shadow and "
+    "just as dark, a backlit or silhouetted figure stays that way, bright areas "
+    "stay bright; same light direction, contrast, time of day, highlights and "
+    "glows.\n"
+    "- The same focus: what is blurred or out of focus stays blurred, what is "
+    "sharp stays sharp.\n\n"
+    "Draw no border or frame of your own."
 )
 
 # Fixed so a cancelled run resumes onto the same plan instead of paying the
@@ -103,7 +108,7 @@ PLAN_SEED = 1707
 # Bumped whenever a change makes pairs built before it wrong to train on (the
 # prompt, the framing). A conversion folder from another recipe is moved aside
 # on the next run instead of being trained or topped up.
-RECIPE = 2
+RECIPE = 3
 
 # How far the returned image's ratio may drift from the frame that was asked
 # for before the attempt counts as failed: rounding to the model's size grid
@@ -344,6 +349,36 @@ def fit_output(data: bytes, size: tuple[int, int]):
         return out
 
 
+def match_colours(image, reference):
+    """`image` with the colour distribution of `reference` (same size): the
+    Monge-Kantorovich linear transfer of mean and RGB covariance.
+
+    The model never keeps colours exactly — a dark red drifts lighter, a
+    muted picture comes back saturated. One global linear map pulls the
+    palette back while leaving the new style's line, shading and texture
+    alone; what it cannot fix is a local change, which the prompt guards.
+    """
+    import numpy as np
+    from PIL import Image
+
+    a = np.asarray(image.convert("RGB"), dtype=np.float64).reshape(-1, 3) / 255.0
+    b = np.asarray(reference.convert("RGB"), dtype=np.float64).reshape(-1, 3) / 255.0
+    eps = 1e-6 * np.eye(3)
+    ca, cb = np.cov(a, rowvar=False) + eps, np.cov(b, rowvar=False) + eps
+
+    def sqrtm(m, inverse=False):
+        w, v = np.linalg.eigh(m)
+        w = np.clip(w, 1e-12, None) ** (-0.5 if inverse else 0.5)
+        return (v * w) @ v.T
+
+    ca_half = sqrtm(ca)
+    ca_inv_half = sqrtm(ca, inverse=True)
+    t = ca_inv_half @ sqrtm(ca_half @ cb @ ca_half) @ ca_inv_half
+    out = (a - a.mean(0)) @ t + b.mean(0)
+    out = np.clip(out * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    return Image.fromarray(out.reshape(image.size[1], image.size[0], 3), "RGB")
+
+
 def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
                           model: str = atlas.DEFAULT_CONVERT_MODEL,
                           generate=atlas.generate, workers: int = CONVERT_WORKERS,
@@ -520,7 +555,7 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
 
         # billed from here on, so the cost is counted whatever happens next
         try:
-            control = fit_output(png, pair_target.size)
+            control = match_colours(fit_output(png, pair_target.size), pair_target)
             control.save(control_dir / f"{name}.png", format="PNG")
             pair_target.save(convert_dir / f"{name}.png", format="PNG")
             (convert_dir / f"{name}.txt").write_text(caption, encoding="utf-8")

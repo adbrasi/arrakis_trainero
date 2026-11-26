@@ -124,7 +124,10 @@ e treina os três juntos:
    voxel, foto, pintura, pixel art…). O redesenho vira a **control**, a sua imagem vira o
    **target**, caption `convert the style of this image to the <trigger> style`. O prompt
    muda o estilo de verdade (anatomia, proporções, traço, material) e mantém cena,
-   composição, pose, cores, paleta, filtros e luz. Meta: `max(100, nº de imagens)` pares.
+   composição, pose, cores, paleta, filtros, luz por região (o que está na sombra continua
+   escuro), foco e qualquer texto da imagem. Depois, um color match MKL leva a paleta da
+   imagem convertida de volta à original (vinho continua vinho). Meta: `max(100, nº de
+   imagens)` pares.
 3. **Lado a lado** (`dataset_sbs/`): cortado dos pares de conversão, sem custo de API.
    Control = `[imagem A no estilo | imagem B convertida]`, target = `[A | B original]`,
    mesma caption do dataset 2 (`convert the style of this image to the <trigger> style`).
