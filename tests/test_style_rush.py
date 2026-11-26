@@ -16,7 +16,7 @@ from trainero.atlas import (AccountError, ImageGenError, RefusedError,
                                RetriableError, output_frame)
 from trainero.jobs import JobFailed
 from trainero.style_rush import (ATTEMPT_MULTIPLIER, CAPTION_TEMPLATE, MANIFEST_NAME,
-                                 MIN_CONVERT_TARGET, RECIPE, SBS_CAPTION_TEMPLATE,
+                                 MIN_CONVERT_TARGET, RECIPE,
                                  attempt_at, attempt_order, build_convert_dataset,
                                  build_sbs_dataset, compose_sbs, content_flagged,
                                  crop_to_ratio, default_convert_target, fit_output,
@@ -639,7 +639,7 @@ class TestSideBySide(unittest.TestCase):
                 self.assertTrue((sbs / "control" / f"{name}.png").exists())
                 self.assertTrue((sbs / "mask" / f"{name}.png").exists())
                 self.assertEqual((sbs / f"{name}.txt").read_text(),
-                                 SBS_CAPTION_TEMPLATE.format(trigger="makima"))
+                                 CAPTION_TEMPLATE.format(trigger="makima"))
 
     def test_each_pair_of_pictures_is_used_both_ways(self):
         """'O mesmo acontece vice-versa': A|B' e B|A'."""

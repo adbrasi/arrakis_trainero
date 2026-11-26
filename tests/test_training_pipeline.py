@@ -187,18 +187,26 @@ class TestRunStyleRush(unittest.TestCase):
     conversion pairs bought from the fake, side-by-side cut from them, then
     the config each engine would train on."""
 
-    def _run(self, td: Path, model_key: str, overrides: dict | None = None):
+    def _run(self, td: Path, model_key: str, overrides: dict | None = None, refuse_first: bool = False):
         import io
+        import threading
 
+        from trainero import atlas
         from trainero import style_rush as sr
         from trainero import training
 
         pdir = td / "projects" / "p"
         _make_dataset(pdir)
         seen, uploaded = {"models": set()}, {}
+        lock = threading.Lock()
 
         def fake_generate(model, prompt, image, fields):
-            seen["models"].add(model)
+            with lock:
+                seen["models"].add(model)
+                first = refuse_first and not seen.get("refused")
+                seen["refused"] = seen.get("refused") or first
+            if first:
+                raise atlas.RefusedError("moderação recusou a imagem")
             buf = io.BytesIO()
             image.save(buf, format="PNG")
             return buf.getvalue(), 0.01
@@ -265,6 +273,22 @@ class TestRunStyleRush(unittest.TestCase):
             lines = (pdir / "sample_prompts.txt").read_text().splitlines()
             self.assertEqual(len(lines), 2)
             self.assertIn(f"--ci {pdir / 'dataset_convert' / 'control'}", lines[1])
+
+    def test_a_refused_image_stays_in_the_style_dataset_only(self):
+        from trainero import style_rush as sr
+
+        with tempfile.TemporaryDirectory() as td:
+            pdir, _, cfg, _ = self._run(Path(td), "flux3-klein", refuse_first=True)
+            refused = sr._load_manifest(pdir / "dataset_convert")["refused_images"]
+            self.assertEqual(len(refused), 1)
+            self.assertTrue((pdir / "dataset" / refused[0]).exists())
+            self.assertEqual(len(sr.base_images(pdir / "dataset")), 6)
+            self.assertEqual(cfg["subsets"][0]["dir"], str(pdir / "dataset"))
+            # the side-by-side items are cut from the finished conversion pairs only
+            slots = sr._load_manifest(pdir / "dataset_convert")["slots"]
+            sources = {Path(e["source"]).name for e in slots.values() if e.get("status") == "ok"}
+            self.assertTrue(sources)
+            self.assertNotIn(refused[0], sources)
 
     def test_the_chosen_conversion_model_is_the_one_called(self):
         with tempfile.TemporaryDirectory() as td:

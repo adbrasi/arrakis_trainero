@@ -115,8 +115,6 @@ SBS_MAX_HEIGHT = 1536
 # Pixel budget of the side-by-side subset: about 1.5x the 1 MP of the others,
 # so each half keeps ~0.8 MP instead of being squeezed to 0.5 MP.
 SBS_RESOLUTION = [1248, 1248]
-SBS_CAPTION_TEMPLATE = ("convert the style of the right image to the {trigger} style "
-                        "of the left image")
 
 
 def default_convert_target(n_images: int) -> int:
@@ -665,7 +663,7 @@ def build_sbs_dataset(convert_dir: Path, sbs_dir: Path, n_images: int, trigger: 
     <name>.png          [original A | original B]   the target
     control/<name>.png  [original A | converted B]  what the model is given
     mask/<name>.png     black over A, white over B  where the loss looks
-    <name>.txt          SBS_CAPTION_TEMPLATE
+    <name>.txt          CAPTION_TEMPLATE, the same instruction as the conversion pairs
 
     Local and deterministic, so it is rebuilt from scratch every run: that
     keeps it in step with the conversion pairs it is cut from.
@@ -689,7 +687,7 @@ def build_sbs_dataset(convert_dir: Path, sbs_dir: Path, n_images: int, trigger: 
 
     for sub in ("control", "mask"):
         (sbs_dir / sub).mkdir(parents=True, exist_ok=True)
-    caption = SBS_CAPTION_TEMPLATE.format(trigger=trigger)
+    caption = CAPTION_TEMPLATE.format(trigger=trigger)
     for i, (left, right) in enumerate(plan):
         job.check_cancel()
         with Image.open(left["target"]) as a, Image.open(right["target"]) as b, \

@@ -116,7 +116,8 @@ Você manda só o dataset de estilo e preenche a trigger word; o trainer monta t
 e treina os três juntos:
 
 1. **Estilo** (`dataset/`): as suas imagens, com caption via OpenRouter (profile
-   `generic-style`, trigger na primeira palavra) quando faltar.
+   `generic-style`, trigger na primeira palavra) quando faltar. A caption descreve só a cena
+   (quem, o quê, pose, roupa, objetos, cenário); luz, paleta e clima ficam com a trigger.
 2. **Conversão** (`dataset_convert/`): um modelo de edição do **Atlas Cloud** redesenha cada
    imagem em outro estilo (`data/style_prompts.txt`: ~80 tradições bem distantes entre si —
    outros animes e mangás com outra anatomia, cartoon ocidental, 3D, brinquedos, papercraft,
@@ -126,7 +127,7 @@ e treina os três juntos:
    composição, pose, cores, paleta, filtros e luz. Meta: `max(100, nº de imagens)` pares.
 3. **Lado a lado** (`dataset_sbs/`): cortado dos pares de conversão, sem custo de API.
    Control = `[imagem A no estilo | imagem B convertida]`, target = `[A | B original]`,
-   caption `convert the style of the right image to the <trigger> style of the left image`.
+   mesma caption do dataset 2 (`convert the style of this image to the <trigger> style`).
    Quantidade: 50% das imagens, teto 50 (200 → 50, 100 → 50, 50 → 25). A metade esquerda
    tem máscara (preta) e fica fora da loss no DiffSynth; o musubi não tem máscara por
    dataset, então lá ela treina como identidade, o que não atrapalha.
@@ -148,7 +149,8 @@ Modelo de conversão no painel ⚙ (preço por imagem 1K no catálogo do Atlas):
 | MiniMax H3-Image (Developer) | 0.023 |
 | Seedream 5.5 | 0.024 |
 
-Moderação recusou uma imagem: ela sai do plano e as próximas tentativas usam outras.
+Moderação recusou uma imagem: ela sai dos datasets 2 e 3 (as próximas tentativas usam
+outras) e continua no dataset 1.
 Sem crédito ou chave inválida: o job para e diz quantos pares ficaram prontos; rodar de novo
 retoma sem pagar o que já foi gerado. Sample de cada época inclui uma conversão (control →
 estilo) além do prompt padrão.
