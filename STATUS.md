@@ -55,6 +55,5 @@ Atualizado em 2026-11-26.
 
 ## Decisões do dono pendentes
 
-- Sobras do animeka: volumes Modal `animeka-data`, `flux3-models` (pesos do Klein base, úteis
-  para o próximo treino) e `animeka-runs`; `modal_runs/animeka/old_recipes/` (289 MB, pares
-  de conversão da receita anterior). Apagar só com OK.
+- Nenhuma. (Do animeka sobrou só o volume Modal `flux3-models`, com os pesos do Klein base,
+  mantido para o próximo treino.)
