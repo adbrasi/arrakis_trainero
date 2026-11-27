@@ -24,24 +24,27 @@ Atualizado em 2026-11-26.
 
 ## Em andamento
 
-- LoRA **animeka style** (FLUX 3 Klein base) no Modal, perfil `pammyrodriguessex`, L40S,
-  fora deste repo: `~/projects/modal_runs/animeka/` (app, dataset, logs). 240 imagens de
-  treino + 4 de validação, 8 épocas (1920 steps), uploads em
-  `huggingface.co/AdwolfCzar/animeka-style-flux3-klein`.
+- **Style Rush animeka style** (FLUX 3 Klein base) no Modal, perfil `pammyrodriguessex`, L40S,
+  app `ap-TB9neO6WRLzBUflpyLWOSD`, fora deste repo: `~/projects/modal_runs/animeka/`.
+  Datasets: 240 estilo + 240 conversão (Atlas, GPT Image 2.6 Flare low, US$1,92, 6 recusas)
+  + 50 lado a lado; 6 épocas; ~2,6 h, ~US$5 de GPU (teto 4 h). Uploads em
+  `huggingface.co/AdwolfCzar/animeka-style-rush-flux3-klein`.
+- A primeira tentativa (LoRA comum, sem datasets 2 e 3) foi parada: o pedido era Style Rush.
 
 ## Não verificado ainda
 
-- Geração real no Atlas (a conta devolveu HTTP 402, sem saldo).
+- Resultado do primeiro Style Rush completo (em treino).
 
 ## Próximo
 
-- Primeiro Style Rush completo num pod com FLUX 3 Klein, quando o Atlas tiver saldo.
+- Atlas: algumas previsões ficam presas até o limite de 600 s (2 de ~250; uma imagem com nudez
+  falhou 3 vezes seguidas). Vale um limite menor por previsão.
 - Captioner: uma chamada presa num provedor ainda espera o read timeout de 90 s antes de
   tentar de novo (2 de 19 imagens custaram ~5 min no fallback).
 
 ## Bloqueado
 
-- Atlas Cloud sem saldo (HTTP 402).
+- Nada.
 
 ## Decisões do dono pendentes
 
