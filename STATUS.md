@@ -22,18 +22,25 @@ Atualizado em 2026-11-26.
   `anima-style`) não descrevem mais luz, paleta nem clima; chamadas ao OpenRouter pedem o
   provedor mais rápido (`provider.sort = throughput`).
 
+- **Primeiro Style Rush completo: animeka style** (FLUX 3 Klein base), Modal, perfil
+  `pammyrodriguessex`, L40S, fora deste repo: `~/projects/modal_runs/animeka/`.
+  Datasets: 240 estilo + 240 conversão (Atlas, GPT Image 2.6 Flare low, 6 recusas) + 50 lado
+  a lado; 6 épocas, 3180 steps, 2 h 15 min. Checkpoints em
+  `huggingface.co/AdwolfCzar/animeka-style-rush-flux3-klein`; comparação em
+  `modal_runs/animeka/train/compare_checkpoints.jpg`.
+  - Custo: GPU US$4,40 (treino) + US$0,55 (smoke e a tentativa de LoRA comum parada) + Atlas
+    ~US$1,97.
+  - As amostras se estabilizam a partir da época 3; a conversão mantém cena e cores.
+    Recomendado: `final.safetensors` (época 6); alternativa: `step001590` (época 3).
+
 ## Em andamento
 
-- **Style Rush animeka style** (FLUX 3 Klein base) no Modal, perfil `pammyrodriguessex`, L40S,
-  app `ap-TB9neO6WRLzBUflpyLWOSD`, fora deste repo: `~/projects/modal_runs/animeka/`.
-  Datasets: 240 estilo + 240 conversão (Atlas, GPT Image 2.6 Flare low, US$1,92, 6 recusas)
-  + 50 lado a lado; 6 épocas; ~2,6 h, ~US$5 de GPU (teto 4 h). Uploads em
-  `huggingface.co/AdwolfCzar/animeka-style-rush-flux3-klein`.
-- A primeira tentativa (LoRA comum, sem datasets 2 e 3) foi parada: o pedido era Style Rush.
+- Nada.
 
 ## Não verificado ainda
 
-- Resultado do primeiro Style Rush completo (em treino).
+- O LoRA do animeka fora das amostras fixas (prompts novos, conversão de imagens de outros
+  estilos) no ComfyUI.
 
 ## Próximo
 
@@ -48,4 +55,6 @@ Atualizado em 2026-11-26.
 
 ## Decisões do dono pendentes
 
-- Nenhuma.
+- Sobras do animeka: volumes Modal `animeka-data`, `flux3-models` (pesos do Klein base, úteis
+  para o próximo treino) e `animeka-runs`; `modal_runs/animeka/old_recipes/` (289 MB, pares
+  de conversão da receita anterior). Apagar só com OK.
