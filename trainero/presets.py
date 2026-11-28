@@ -279,6 +279,51 @@ MODELS = {
             {"min_gb": 0, "train": {"gradient_checkpointing_offload": True, "fp8_dit": True}},
         ],
     },
+    "minimax-h3-image": {
+        # MiniMax-H3-Image (33.1B DiT, 6-step CFG-distilled, native multi-reference
+        # editing via <Picture 1>, <Picture 2>...). Trained through DiffSynth-Studio
+        # with our two-stage split loop (trainero/trainers/minimax_h3_diffsynth.py)
+        # on Comfy-Org's AdaLN-pruned checkpoint so LoRAs load directly in ComfyUI.
+        "label": "MiniMax H3-Image",
+        "base_model": "Comfy-Org/MiniMax-H3-Image",
+        "group": "imagem",
+        "media": "image",
+        "engine": "diffsynth",
+        "trainer": "minimax_h3_diffsynth.py",  # in trainero/trainers/
+        "downloads": [
+            ("Comfy-Org/MiniMax-H3-Image", "diffusion_models/minimax_h3_image_pruned_bf16.safetensors",
+             "minimax_h3_image_pruned_bf16.safetensors"),
+            ("Comfy-Org/MiniMax-H3-Image", "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+             "qwen3vl_32b_minimax_h3_int8_convrot.safetensors"),
+            ("MiniMaxAI/MiniMax-H3-Image", "vae/diffusion_pytorch_model.safetensors",
+             "vae/diffusion_pytorch_model.safetensors"),
+            ("MiniMaxAI/MiniMax-H3-Image", "processor/", "processor/"),
+        ],
+        "model_args": {
+            "dit": "minimax_h3_image_pruned_bf16.safetensors",
+            "vae": "vae/diffusion_pytorch_model.safetensors",
+            "text_encoder": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+            "processor": "processor",
+        },
+        "train": {
+            "network_dim": 32, "network_alpha": 32,
+            "learning_rate": 1e-4, "optimizer_type": "adamw", "lr_scheduler": "constant_with_warmup",
+            "betas": [0.9, 0.95], "weight_decay": 0.01, "max_warmup_steps": 200,
+            "lora_target_modules": "attn.qkv_proj,attn.out_proj,mlp.fc1,mlp.fc2",
+        },
+        # Distilled 6-step checkpoint, no CFG
+        "sample_args": {"cfg": 1.0, "steps": 6},
+        "resolution": [1024, 1024],
+        "supports_control": True,
+        "multi_ref_style_rush": True,  # Dataset 3 uses 2 native refs (<Picture 1>, <Picture 2>)
+        "target_steps": 3000,
+        "net_types": ["lora"],
+        "vram_tiers": [
+            {"min_gb": 72, "train": {}},
+            {"min_gb": 44, "train": {"gradient_checkpointing_offload": True}},
+            {"min_gb": 0, "train": {"gradient_checkpointing_offload": True, "fp8_dit": True}},
+        ],
+    },
     "qwen-image": {
         "label": "Qwen Image",
         "base_model": "Comfy-Org/Qwen-Image_ComfyUI",
@@ -468,7 +513,8 @@ MODELS = {
     },
 }
 
-MODEL_ORDER = ["krea2", "anima", "flux-klein", "flux3-klein", "qwen-image", "qwen-image-edit",
+MODEL_ORDER = ["krea2", "anima", "flux-klein", "flux3-klein", "minimax-h3-image",
+               "qwen-image", "qwen-image-edit",
                "ideogram", "ltx-23", "wan-22"]
 
 # Network-type availability. LoRA+ rides on standard LoRA only.

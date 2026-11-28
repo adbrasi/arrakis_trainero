@@ -55,31 +55,67 @@ ATTEMPT_MULTIPLIER = 3
 CONVERT_WORKERS = int(os.environ.get("CONVERT_WORKERS", "8"))
 
 
+def _trigger_with_style(trigger: str) -> str:
+    trigger = trigger.strip()
+    suffix = "" if trigger.lower().endswith("style") else " style"
+    return f"{trigger}{suffix}"
+
+
 def convert_caption(trigger: str) -> str:
     """The one instruction every conversion and side-by-side item is captioned
     with. Triggers are often already "<name> style"; that one is not doubled."""
-    trigger = trigger.strip()
-    suffix = "" if trigger.lower().endswith("style") else " style"
-    return f"convert the style of this image to the {trigger}{suffix}"
+    return f"convert the style of this image to the {_trigger_with_style(trigger)}"
+
+
+def convert_caption_ref(trigger: str, ref: str = "<Picture 1>") -> str:
+    """Conversion instruction for models that address reference images by tag
+    (e.g. MiniMax-H3-Image `<Picture 1>`)."""
+    return f"Convert the style of {ref} to the {_trigger_with_style(trigger)}."
+
+
+def ref_style_caption(trigger: str, style_ref: str = "<Picture 1>",
+                      content_ref: str = "<Picture 2>") -> str:
+    """Two-reference Style Rush instruction (MiniMax-H3-Image dataset 3):
+    `<Picture 1>` is an untouched example already in the target style, and
+    `<Picture 2>` is the out-of-style image whose scene is converted."""
+    styled = _trigger_with_style(trigger)
+    return (f"Using {style_ref} as the style reference for the {styled}, "
+            f"convert the style of {content_ref} to the {styled}.")
+
 
 PROMPTS_FILE = REPO_DIR / "data" / "style_prompts.txt"
 
+# Keywords identifying the radical blocky / 3D-geometry / game-engine pool
+# (Minecraft, Roblox, voxel, toy bricks, low poly, Blender viewport, retro 3D).
+# `attempt_at` stratifies against this pool so at least 50% of every run
+# undergoes a radical structural/depth/silhouette rebuild rather than a light
+# surface redraw.
+BLOCKY_STYLE_KEYWORDS = (
+    "minecraft", "roblox", "voxel", "low poly", "low-poly", "blender",
+    "brick", "playmobil", "duplo", "playstation 1", "nintendo 64",
+    "vrml", "dreamcast", "budget cgi", "origami 3d", "cad industrial",
+    "block world", "blocky",
+)
+
 # The instruction that wraps every style descriptor. It lives here, once,
-# because it is the same constraint for all of them and eighty copies in the
+# because it is the same constraint for all of them and dozens of copies in the
 # prompts file would drift apart on the first edit.
 #
-# Two halves, and both matter. The first licenses a REAL style change —
-# anatomy, proportions, construction — because a "style transfer" that only
-# re-inks the lines teaches the LoRA nothing about how the owner's style builds
-# a body. The second pins everything that is not style: the target of the pair
-# is the untouched original, so a control with another background, another
-# palette or a different light teaches the LoRA to change those too.
+# Two halves, and both matter. The first licenses a REAL structural style
+# change — 3D depth, geometry, silhouette, anatomy, proportions — because a
+# "style transfer" that only re-inks the lines teaches the LoRA nothing about
+# how the owner's style builds a body or space. The second pins everything that
+# is not style: the target of the pair is the untouched original, so a control
+# with another background, another palette or a different light teaches the
+# LoRA to change those too.
 CONVERT_PROMPT_TEMPLATE = (
-    "Redraw this image in a different art style: {style}.\n\n"
-    "Change the art style for real, not like a filter. Draw everything the way "
-    "an artist of that style would draw it: anatomy and body proportions, "
-    "head-to-body ratio, face and eye construction, shape language, line work, "
-    "shading technique, materials and surface texture all follow the new style. "
+    "Redraw this image in a radically different art style: {style}.\n\n"
+    "Change the art style for real, not like a filter. Completely rebuild the "
+    "3D depth, form, silhouette, geometry and construction the way an artist "
+    "or game engine of that style would build it: anatomy and body proportions, "
+    "head-to-body ratio, face and eye construction, shape language, volume, "
+    "line work, shading technique, materials and surface texture all follow "
+    "the new style radically — never just re-ink or trace the original shapes. "
     "The characters must still be clearly the same characters.\n\n"
     "Keep everything else exactly as it is:\n"
     "- The same scene: the same characters, clothing, hair, accessories, objects "
@@ -108,7 +144,7 @@ PLAN_SEED = 1707
 # Bumped whenever a change makes pairs built before it wrong to train on (the
 # prompt, the framing). A conversion folder from another recipe is moved aside
 # on the next run instead of being trained or topped up.
-RECIPE = 3
+RECIPE = 4
 
 # How far the returned image's ratio may drift from the frame that was asked
 # for before the attempt counts as failed: rounding to the model's size grid
@@ -194,6 +230,20 @@ def attempt_order(usable: list[Path]) -> list[str]:
     return order
 
 
+def is_blocky_prompt(prompt: str) -> bool:
+    """True when the style descriptor belongs to the radical blocky / voxel /
+    Roblox / low-poly / Blender-viewport / retro-3D geometry pool."""
+    low = prompt.lower()
+    return any(kw in low for kw in BLOCKY_STYLE_KEYWORDS)
+
+
+def split_prompt_pools(prompts: list[str]) -> tuple[list[str], list[str]]:
+    """Split prompts into (blocky_3d_pool, other_radical_pool)."""
+    blocky = [p for p in prompts if is_blocky_prompt(p)]
+    other = [p for p in prompts if not is_blocky_prompt(p)]
+    return blocky, other
+
+
 def _style_order(source: str, prompts: list[str]) -> list[str]:
     """This image's own deterministic shuffle of the styles.
 
@@ -212,11 +262,21 @@ def attempt_at(i: int, prompts: list[str], order: list[str]) -> dict:
     pairing — the queue and the runner must not drift apart.
 
     The images are walked in rounds: attempts 0..n-1 take every image once,
-    the next n take every image again, and so on. Round r gives each image
-    the r-th style of its own permutation.
+    the next n take every image again, and so on. When both the blocky/3D-geo
+    pool and the other-styles pool are present, positions alternate between
+    them (`(pos + round) % 2 == 0` -> blocky) so at least 50% of every run is
+    guaranteed to be Minecraft / Roblox / voxel / low-poly / Blender-viewport
+    while reused images still get a distinct style on every round.
     """
-    source = order[i % len(order)]
-    style = _style_order(source, prompts)[(i // len(order)) % len(prompts)]
+    pos = i % len(order)
+    round_idx = i // len(order)
+    source = order[pos]
+    blocky, other = split_prompt_pools(prompts)
+    if blocky and other:
+        pool = blocky if (pos + round_idx) % 2 == 0 else other
+        style = _style_order(source, pool)[(round_idx // 2) % len(pool)]
+    else:
+        style = _style_order(source, prompts)[round_idx % len(prompts)]
     return {"attempt": f"slot_{i:03d}",
             "style": style,
             "prompt": CONVERT_PROMPT_TEMPLATE.format(style=style),
@@ -382,7 +442,8 @@ def match_colours(image, reference):
 def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
                           model: str = atlas.DEFAULT_CONVERT_MODEL,
                           generate=atlas.generate, workers: int = CONVERT_WORKERS,
-                          target: int | None = None) -> dict:
+                          target: int | None = None,
+                          caption_fn=convert_caption) -> dict:
     """Produce `target` (control, target, caption) triples under convert_dir.
 
     control/<slot>.png  the restyled image, at exactly the target's size
@@ -422,9 +483,12 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
     control_dir.mkdir(parents=True, exist_ok=True)
     manifest = _load_manifest(convert_dir)
     manifest["recipe"] = RECIPE
-    caption = convert_caption(trigger)
+    caption = caption_fn(trigger)
 
     lock = threading.Lock()
+    # Cap concurrent match_colours/PNG saves so high network worker counts do
+    # not allocate dozens of float64 1080p arrays at once inside 8 GB VMs.
+    post_sem = threading.Semaphore(4)
     totals = {"pairs": 0, "refused": 0, "failed": 0, "cost": 0.0}
     # Real API calls. Distinct from the queue length: an entry whose source is
     # already refused is skipped for free.
@@ -433,9 +497,10 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
 
     def done(name: str) -> bool:
         entry = manifest["slots"].get(name)
+        t_path, c_path = convert_dir / f"{name}.png", control_dir / f"{name}.png"
         return bool(entry and entry.get("status") == "ok"
-                    and (convert_dir / f"{name}.png").exists()
-                    and (control_dir / f"{name}.png").exists())
+                    and t_path.exists() and t_path.stat().st_size > 0
+                    and c_path.exists() and c_path.stat().st_size > 0)
 
     # Counted from the manifest: the runner walks past the end of the preview
     # queue whenever refusals make it, so pairs live at slot indices it never
@@ -555,10 +620,11 @@ def build_convert_dataset(base_dir: Path, convert_dir: Path, trigger: str, job,
 
         # billed from here on, so the cost is counted whatever happens next
         try:
-            control = match_colours(fit_output(png, pair_target.size), pair_target)
-            control.save(control_dir / f"{name}.png", format="PNG")
-            pair_target.save(convert_dir / f"{name}.png", format="PNG")
-            (convert_dir / f"{name}.txt").write_text(caption, encoding="utf-8")
+            with post_sem:
+                control = match_colours(fit_output(png, pair_target.size), pair_target)
+                control.save(control_dir / f"{name}.png", format="PNG")
+                pair_target.save(convert_dir / f"{name}.png", format="PNG")
+                (convert_dir / f"{name}.txt").write_text(caption, encoding="utf-8")
         except Cancelled:
             release()
             raise
@@ -747,4 +813,76 @@ def build_sbs_dataset(convert_dir: Path, sbs_dir: Path, n_images: int, trigger: 
         job.log(f"⚠ lado a lado: {len(plan)} de {count} itens — não há pares de imagens "
                 f"convertidas suficientes (ou estreitos o bastante) para mais.")
     job.log(f"✔ Dataset lado a lado: {len(plan)} itens")
+    return {"pairs": len(plan)}
+
+
+# ---------------------------------------------------------------------------
+# Multi-reference style-transfer dataset (Dataset 3 for MiniMax-H3-Image etc.)
+# ---------------------------------------------------------------------------
+
+REF_STYLE_MAX = 80
+
+
+def ref_style_count(n_images: int, max_items: int = REF_STYLE_MAX) -> int:
+    """Half the owner's images, up to `max_items` (default 80)."""
+    return min(max_items, int(n_images * SBS_SHARE))
+
+
+def plan_ref_style(pairs: list[dict], count: int) -> list[tuple[dict, dict]]:
+    """`count` (style_ref, content_pair) assignments of two DIFFERENT images.
+
+    Unlike side-by-side concatenation, multi-reference models take each image
+    in its own slot (`<Picture 1>`, `<Picture 2>`), so there is no aspect-ratio
+    ceiling. Each matched pair is used both ways `(A, B)` and `(B, A)`.
+    """
+    pool = list(pairs)
+    random.Random(PLAN_SEED).shuffle(pool)
+    plan: list[tuple[dict, dict]] = []
+    while len(pool) >= 2 and len(plan) < count:
+        a = pool.pop(0)
+        b = pool.pop(0)
+        plan.append((a, b))
+        if len(plan) < count:
+            plan.append((b, a))
+    return plan
+
+
+def build_ref_style_dataset(convert_dir: Path, ref_dir: Path, n_images: int,
+                            trigger: str, job, *,
+                            count: int | None = None,
+                            caption_fn=ref_style_caption) -> dict:
+    """Write the 2-reference style-transfer items under `ref_dir`.
+
+    <name>.png           original B    target (full resolution, unmasked)
+    control1/<name>.png  original A    `<Picture 1>`: style reference in target style
+    control2/<name>.png  converted B   `<Picture 2>`: out-of-style image to convert
+    <name>.txt           `ref_style_caption(trigger)`
+
+    Local and deterministic, rebuilt from `convert_dir` at zero API cost.
+    """
+    want = ref_style_count(n_images) if count is None else int(count)
+    if ref_dir.exists():
+        shutil.rmtree(ref_dir)
+    pairs = converted_pairs(convert_dir)
+    if want == 0 or len(pairs) < 2:
+        job.log("Dataset de referência dupla pulado: precisa de pelo menos duas "
+                "imagens convertidas diferentes.")
+        return {"pairs": 0}
+
+    plan = plan_ref_style(pairs, want)
+    for sub in ("control1", "control2"):
+        (ref_dir / sub).mkdir(parents=True, exist_ok=True)
+    caption = caption_fn(trigger)
+    for i, (style_ref, content) in enumerate(plan):
+        job.check_cancel()
+        name = f"ref_{i:03d}"
+        shutil.copy2(content["target"], ref_dir / f"{name}.png")
+        shutil.copy2(style_ref["target"], ref_dir / "control1" / f"{name}.png")
+        shutil.copy2(content["control"], ref_dir / "control2" / f"{name}.png")
+        (ref_dir / f"{name}.txt").write_text(caption, encoding="utf-8")
+
+    if len(plan) < want:
+        job.log(f"⚠ referência dupla: {len(plan)} de {want} itens — não há pares "
+                f"convertidos suficientes para mais.")
+    job.log(f"✔ Dataset de referência dupla (2 refs): {len(plan)} itens")
     return {"pairs": len(plan)}

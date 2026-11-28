@@ -1,8 +1,43 @@
 # STATUS — Arrakis Trainero
 
-Atualizado em 2026-11-26.
+Atualizado em 2026-11-28.
 
 ## Feito
+
+- **MiniMax H3-Image (33B DiT)** adicionado ao Arrakis Trainero:
+  - Novo trainer `trainero/trainers/minimax_h3_diffsynth.py` (loop em 2 estágios no
+    DiffSynth-Studio sobre `Comfy-Org/MiniMax-H3-Image` pruned BF16 + Qwen3-VL INT8 ConvRot +
+    VAE + DeCFG Training Adapter `model_for_comfy_dit.safetensors`, fundido no treino e
+    removido no sampling; chaves de LoRA no formato nativo do ComfyUI `diffusion_model.*`).
+  - Preset `minimax-h3-image` registrado em `trainero/presets.py` e integrado em
+    `trainero/training.py` (suporte a múltiplas `control_dirs` ordenadas `<Picture 1>`,
+    `<Picture 2>`, ...).
+  - **Dataset 3 multi-referência** (`build_ref_style_dataset` em `trainero/style_rush.py`):
+    sem colagem lado a lado e sem máscara — `<Picture 1>` é uma imagem original no estilo alvo
+    e `<Picture 2>` é a imagem convertida cujo conteúdo deve ser reconstruído no estilo alvo.
+- **Prompts de conversão Style Rush reformulados (`RECIPE = 4`, `data/style_prompts.txt`):**
+  - 72 estilos radicais focados em mudança estrutural real (geometria 3D, profundidade,
+    silhueta e proporções), removendo filtros sutis e outros estilos parecidos de anime.
+  - Estratificação determinística em `style_rush.py` garantindo ≥50% no grupo
+    Minecraft/Voxel/Roblox/Bricks/Low-Poly/Blender Viewport (e ≥25% em Minecraft/Roblox/Voxel).
+  - Semáforo no pós-processamento MKL (`post_sem = Semaphore(4)`) + checagem de tamanho > 0
+    para evitar picos de RAM em VMs de 8 GB com muitos workers de rede.
+- **Style Rush completo: `ohmyloven style` (MiniMax H3-Image)**, Modal, perfil
+  `pammyrodriguessex`, A100-80GB, em `~/projects/modal_runs/ohmyloven/`.
+  - Datasets: 207 estilo (213 legendadas de 240 via OpenRouter `muse-spark-1.3-contributor` +
+    fallback `deepseek-v4.1-flash`, 6 em `val/`) + 100 conversão 1-ref (Atlas, GPT Image 2.6
+    Flare low, limite pedido de 100, 0 recusas, 50% blocky/3D) + 80 conversão 2-ref (custo zero).
+  - Treino parado pelo dono na época 5/6 (`step 1935`); checkpoints e testes em
+    `huggingface.co/AdwolfCzar/ohmyloven-style-rush-h3-image`.
+  - Custo Modal real (`modal billing report`, incluindo GPU + CPU/96 GB RAM): **US$ 9,74**
+    (treino `v1` US$ 8,65 + smoke/download US$ 0,79 + 13 testes 2K/4K US$ 0,30; medidor só GPU:
+    US$ 6,53) + Atlas Cloud ~US$ 0,95.
+  - Validação fora do dataset em **2K (4 MP)** e **4K (16 MP)** com sampler oficial (6 passos,
+    `distilled=True`, `cfg=1.0`, `tiling=True`, sem DeCFG): T2I excelente em 2K e 4K/16 MP;
+    conversão 1-ref brilha em **4K/16 MP** (foto do castelo e floresta voxel estilo Minecraft
+    reconstruídas por completo em anime pintado à mão), e 2-ref converte retratos reais para
+    anime já em 2K. Recomendado: `checkpoints/step001935.safetensors` (época 5); alternativa:
+    `checkpoints/step001548.safetensors` (época 4).
 
 - **FLUX 3 Klein (base)** treinando no DiffSynth-Studio com o nosso loop
   (`trainero/trainers/flux3_diffsynth.py`): receita da BFL (rank 32/32, lr 1e-4,

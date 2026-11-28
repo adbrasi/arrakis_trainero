@@ -78,16 +78,20 @@ def image_subset(dataset_dir: Path, cache_dir: Path, num_repeats: int,
                  control_dir: Path | None = None,
                  control_resolution: list[int] | None = None,
                  mask_dir: Path | None = None,
-                 resolution: list[int] | None = None) -> dict:
+                 resolution: list[int] | None = None,
+                 control_dirs: list[Path] | None = None) -> dict:
     """One dataset of a run.
 
     `resolution` is this subset's pixel budget (w*h) when it differs from the
     run's; `mask_dir` holds a same-stem mask per image (white = learn, black =
     ignore). Masks only reach the loss on diffsynth: musubi's dataset config
-    has no per-dataset mask, so there the subset trains unmasked.
+    has no per-dataset mask, so there the subset trains unmasked. `control_dirs`
+    holds ordered multi-reference directories (`<Picture 1>`, `<Picture 2>`, ...)
+    for multi-reference diffsynth trainers like MiniMax-H3-Image.
     """
     return {"dir": dataset_dir, "cache": cache_dir, "num_repeats": num_repeats,
             "media": "image", "control_dir": control_dir,
+            "control_dirs": control_dirs,
             "control_resolution": control_resolution,
             "mask_dir": mask_dir, "resolution": resolution}
 
@@ -392,19 +396,27 @@ def build_diffsynth_config(model_key: str, overrides: dict, schedule: dict, stat
             except (TypeError, ValueError):
                 raise JobFailed(f"valor inválido para {key}: {overrides[key]!r}")
 
-    te_dir = resolve(model_key, model["model_args"]["text_encoder"])
+    te_path = resolve(model_key, model["model_args"]["text_encoder"])
+    te_files = (sorted(str(p) for p in te_path.glob("*.safetensors"))
+                if te_path.is_dir() else [str(te_path)])
+    model_cfg = {
+        "dit": str(resolve(model_key, model["model_args"]["dit"])),
+        "vae": str(resolve(model_key, model["model_args"]["vae"])),
+        "text_encoder": str(te_path),
+        "text_encoder_files": te_files,
+    }
+    for opt_key in ("processor", "pdd_heads", "preset_lora"):
+        if model["model_args"].get(opt_key):
+            model_cfg[opt_key] = str(resolve(model_key, model["model_args"][opt_key]))
+
     est_steps = max(1, stats.get("items", 1)) * schedule["num_repeats"] * schedule["epochs"]
-    return {
-        "model": {
-            "dit": str(resolve(model_key, model["model_args"]["dit"])),
-            "vae": str(resolve(model_key, model["model_args"]["vae"])),
-            "text_encoder": str(te_dir),
-            "text_encoder_files": sorted(str(p) for p in te_dir.glob("*.safetensors")),
-        },
+    cfg = {
+        "model": model_cfg,
         "subsets": [{
             "dir": str(sub["dir"]),
             "num_repeats": int(sub["num_repeats"]),
             "control_dir": str(sub["control_dir"]) if sub.get("control_dir") else None,
+            "control_dirs": [str(d) for d in sub["control_dirs"]] if sub.get("control_dirs") else None,
             "mask_dir": str(sub["mask_dir"]) if sub.get("mask_dir") else None,
             "resolution": list(sub.get("resolution") or resolution),
         } for sub in subsets],
@@ -427,6 +439,9 @@ def build_diffsynth_config(model_key: str, overrides: dict, schedule: dict, stat
         "sample_at_first": True,
         "negative_prompt": "",
     }
+    if train.get("lora_target_modules") is not None:
+        cfg["lora_target_modules"] = train["lora_target_modules"]
+    return cfg
 
 
 def configure_run(model_key: str, pdir: Path, subsets: list[dict], *, overrides: dict,
@@ -811,18 +826,23 @@ def run_style_rush_training(job: Job, params: dict) -> None:
         job.log("Todas as imagens já têm caption.")
     job.end_phase("Captions")
 
+    multi_ref = bool(model.get("multi_ref_style_rush"))
     job.start_phase("Dataset de conversão")
     convert_target = int(overrides.get("convert_target")
                          or sr.default_convert_target(stats["items"]))
     convert_stats = sr.build_convert_dataset(
         dataset_dir, convert_dir, trigger, job,
         model=overrides.get("convert_model") or atlas.DEFAULT_CONVERT_MODEL,
-        target=convert_target)
+        target=convert_target,
+        caption_fn=(sr.convert_caption_ref if multi_ref else sr.convert_caption))
     job.extra["style_rush"] = convert_stats
     job.end_phase("Dataset de conversão")
 
     job.start_phase("Dataset lado a lado")
-    sbs_stats = sr.build_sbs_dataset(convert_dir, sbs_dir, stats["items"], trigger, job)
+    if multi_ref:
+        sbs_stats = sr.build_ref_style_dataset(convert_dir, sbs_dir, stats["items"], trigger, job)
+    else:
+        sbs_stats = sr.build_sbs_dataset(convert_dir, sbs_dir, stats["items"], trigger, job)
     job.extra["sbs"] = sbs_stats
     job.end_phase("Dataset lado a lado")
 
@@ -846,11 +866,15 @@ def run_style_rush_training(job: Job, params: dict) -> None:
                      control_resolution=CONTROL_RESOLUTION),
     ]
     if sbs_stats["pairs"]:
-        subsets.append(image_subset(sbs_dir, pdir / "cache" / "sbs", schedule["num_repeats"],
-                                    control_dir=sbs_dir / "control",
-                                    control_resolution=sr.SBS_RESOLUTION,
-                                    mask_dir=sbs_dir / "mask",
-                                    resolution=sr.SBS_RESOLUTION))
+        if multi_ref:
+            subsets.append(image_subset(sbs_dir, pdir / "cache" / "sbs", schedule["num_repeats"],
+                                        control_dirs=[sbs_dir / "control1", sbs_dir / "control2"]))
+        else:
+            subsets.append(image_subset(sbs_dir, pdir / "cache" / "sbs", schedule["num_repeats"],
+                                        control_dir=sbs_dir / "control",
+                                        control_resolution=sr.SBS_RESOLUTION,
+                                        mask_dir=sbs_dir / "mask",
+                                        resolution=sr.SBS_RESOLUTION))
 
     sample_path, samples = None, None
     if overrides.get("sampling", True) and supports_sampling(engine):
