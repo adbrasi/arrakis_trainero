@@ -38,6 +38,25 @@ Atualizado em 2026-11-28.
     reconstruídas por completo em anime pintado à mão), e 2-ref converte retratos reais para
     anime já em 2K. Recomendado: `checkpoints/step001935.safetensors` (época 5); alternativa:
     `checkpoints/step001548.safetensors` (época 4).
+- **Style Rush `ohmyloven style` (MiniMax H3-Image) no `ostris/ai-toolkit`**, mesmo dataset,
+  Modal A100-80GB, em `~/projects/modal_runs/ohmyloven/train_aitk/`.
+  - Config vencedora: `arch: minimax_h3_image`, `assistant_lora_path` oficial do Ostris
+    (`minimax_h3_image_training_adapter_v1.safetensors`), `ignore_if_contains: ["adaln_proj"]`,
+    resolução nativa `1920x1088` (~2,1 MP), `num_repeats: 2` em `convert` e `ref_style`
+    (207 / 200 / 160), `lr = 1.5e-4`, `timestep_type = shift`, `adamw8bit`, 1000 steps (~8,4 s/step).
+  - Lições críticas registradas: (1) o `ai-toolkit` varre `folder_path` **recursivamente**,
+    portanto `control/`/`control1/`/`control2/` precisam ficar em pastas irmãs fora de
+    `folder_path` (senão contamina os targets); (2) usar `train.spawn()` em vez de `train.remote()`
+    no `modal run --detach` evita que oscilações de DNS no cliente local cancelem o container.
+  - Checkpoints, `README.md` e comparações em `huggingface.co/AdwolfCzar/ohmyloven-style-rush-h3-aitoolkit`
+    (100% compatível com DiffSynth/ComfyUI, 208 tensores LoRA).
+  - Custo Modal real da rodada AI Toolkit (`modal billing report`): **US$ 9,32** no treino limpo
+    `v3` (1000 steps) + US$ 0,34 na bateria de 13 testes 2K/4K (16 MP) + US$ 0,76 smoke + US$ 5,54
+    `v1` (cancelado por bug recursivo) + US$ 1,94 `v2` (caiu por DNS no step 175).
+  - Resultado (lado a lado contra o DiffSynth): o AI Toolkit superou o DiffSynth em T2I 2K/4K,
+    2-ref (reconstrução limpa de mãos de Playmobil → anime e foto de estúdio → anime) e limpeza
+    de traço/pintura na conversão 1-ref em 4K/16 MP. Recomendado: `final.safetensors` (step 1000);
+    alternativa: `checkpoints/step000800.safetensors` (step 800).
 
 - **FLUX 3 Klein (base)** treinando no DiffSynth-Studio com o nosso loop
   (`trainero/trainers/flux3_diffsynth.py`): receita da BFL (rank 32/32, lr 1e-4,
