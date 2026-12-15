@@ -987,6 +987,19 @@ def plan_ref_gen_recipes(images: list[Path], count: int) -> list[tuple[Path, str
     return [(img, REF_GEN_RECIPES[i % len(REF_GEN_RECIPES)]) for i, img in enumerate(selected)]
 
 
+def _to_rgb_on_white(im):
+    """Flatten RGBA/LA/palette images with transparency onto a solid white canvas
+    before converting to RGB so transparent backgrounds never turn black."""
+    from PIL import Image
+
+    if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+        rgba = im.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.getchannel("A"))
+        return bg
+    return im.convert("RGB")
+
+
 def _strip_json_fences(text: str) -> str:
     s = text.strip()
     if s.startswith("```"):
@@ -1163,7 +1176,7 @@ def build_ref_gen_dataset(source_dir: Path, out_dir: Path, trigger: str, job, *,
                         fallback_model=fallback_model, generate_fn=generate_fn,
                     )
                 with Image.open(io.BytesIO(raw)) as out_im:
-                    out_im.convert("RGB").save(c_path)
+                    _to_rgb_on_white(out_im).save(c_path)
                 with lock:
                     state["spent"] += (actual_cost - price_est)
                     if used_model != model:
