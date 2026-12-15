@@ -57,6 +57,22 @@ Atualizado em 2026-11-28.
     2-ref (reconstrução limpa de mãos de Playmobil → anime e foto de estúdio → anime) e limpeza
     de traço/pintura na conversão 1-ref em 4K/16 MP. Recomendado: `final.safetensors` (step 1000);
     alternativa: `checkpoints/step000800.safetensors` (step 800).
+- **Style Rush v2 (`ohmyloven style`) — 4 datasets (30/30/20/20) + Fizgig na H100**, Modal,
+  `~/projects/modal_runs/ohmyloven/train_fizgig/`.
+  - Pipeline v2 adicionado ao `arrakis_trainero`: `build_ref_gen_dataset` (Dataset 3 —
+    pipeline reverso com Haiku 5.5 BYOK + 4 receitas variadas), `build_ref_gen_styled_dataset`
+    (Dataset 4 — reestilização radical das referências), `build_chroma_convert_pairs` (pares
+    chroma key 75% magenta / 25% verde no Dataset 2), e apenas GPT Image 2.6 Flare (`$0.008/img`,
+    sem fallback Nano Banana).
+  - Dataset v2 limpo: 207 `target` + 114 `convert` (100 normais + 14 chroma key, `repeats=2`)
+    + 103 `ref_gen` + 103 `ref_gen_styled` = **641 steps/época × 5 épocas = 3.205 steps**
+    (Atlas Cloud gasto total v2: ~US$ 2,33).
+  - Treino completo no **Fizgig** (`minimax_image`, `CAME 5e-5`, `EMA 0.98`, rank 32/32,
+    `int8_convrot`, Fizgig Training Adapter, `torch.compile`, resolução ~2,1 MP) na Modal **H100**:
+    `2,89 s/step`, VRAM pico 30,3 GB, `avr_loss` caiu de `0.288` para `0.236`, 5 épocas salvas
+    (`ohmyloven_h3_fizgig-000001.safetensors` a `-000005.safetensors` + final em
+    `A:\Training\ohmyloven_resultados\fizgig\checkpoints\`). Custo Modal H100: US$ 16,15 (`v1`) +
+    US$ 0,93 (smoke/setup).
 
 - **FLUX 3 Klein (base)** treinando no DiffSynth-Studio com o nosso loop
   (`trainero/trainers/flux3_diffsynth.py`): receita da BFL (rank 32/32, lr 1e-4,
