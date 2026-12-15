@@ -101,10 +101,10 @@ CONVERT_MODELS: dict[str, dict] = {
         "extra": {"output_format": "png"},
     },
 }
-# The owner's pick: cheapest per image at quality low ($0.008 vs $0.034 for
-# Nano Banana 3), and its free-size frame renders the source ratio itself.
+# The owner's pick: cheapest per image at quality low ($0.008).
+# No expensive fallback by default (Nano Banana 3 was $0.034/img — 4.25x cost).
 DEFAULT_CONVERT_MODEL = "openai/gpt-image-2.6-flare/edit"
-FALLBACK_CONVERT_MODEL = "google/nano-banana-3/edit"
+FALLBACK_CONVERT_MODEL = None
 
 # Atlas fails a moderated prediction with this business code (docs/errors).
 _MODERATION_CODE = 1039

@@ -29,12 +29,12 @@ def _png_bytes(color=(120, 80, 200), size=(256, 144)) -> bytes:
 class TestStyleRushV2(unittest.TestCase):
     def test_nano_banana_3_registered_and_flare_is_primary(self):
         self.assertEqual(atlas.DEFAULT_CONVERT_MODEL, "openai/gpt-image-2.6-flare/edit")
-        self.assertEqual(atlas.FALLBACK_CONVERT_MODEL, "google/nano-banana-3/edit")
+        self.assertIsNone(atlas.FALLBACK_CONVERT_MODEL)
         spec = atlas.model_spec("google/nano-banana-3/edit")
         self.assertEqual(spec["images_field"], "reference_images")
         self.assertGreater(spec["price"], atlas.model_spec(atlas.DEFAULT_CONVERT_MODEL)["price"])
 
-    def test_generate_with_fallback_uses_nano_banana_3_on_refusal(self):
+    def test_generate_with_fallback_uses_explicit_fallback_on_refusal(self):
         calls = []
 
         def fake_gen(model_id, prompt, image, fields, timeout=600.0):
@@ -45,10 +45,11 @@ class TestStyleRushV2(unittest.TestCase):
 
         im = Image.new("RGB", (256, 144), (10, 10, 10))
         raw, cost, used = atlas.generate_with_fallback(
-            atlas.DEFAULT_CONVERT_MODEL, "test", im, generate_fn=fake_gen
+            atlas.DEFAULT_CONVERT_MODEL, "test", im,
+            fallback_model="google/nano-banana-3/edit", generate_fn=fake_gen,
         )
-        self.assertEqual(calls, [atlas.DEFAULT_CONVERT_MODEL, atlas.FALLBACK_CONVERT_MODEL])
-        self.assertEqual(used, atlas.FALLBACK_CONVERT_MODEL)
+        self.assertEqual(calls, [atlas.DEFAULT_CONVERT_MODEL, "google/nano-banana-3/edit"])
+        self.assertEqual(used, "google/nano-banana-3/edit")
         self.assertAlmostEqual(cost, 0.034)
         self.assertTrue(len(raw) > 0)
 
