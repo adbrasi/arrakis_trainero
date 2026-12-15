@@ -886,3 +886,440 @@ def build_ref_style_dataset(convert_dir: Path, ref_dir: Path, n_images: int,
                 f"convertidos suficientes para mais.")
     job.log(f"✔ Dataset de referência dupla (2 refs): {len(plan)} itens")
     return {"pairs": len(plan)}
+
+
+# ---------------------------------------------------------------------------
+# Style Rush v2: 30% T2I / 30% convert / 20% ref_gen / 20% ref_gen_styled
+# (~5 epochs) — reverse reference extraction + multi-style reference training
+# ---------------------------------------------------------------------------
+
+STYLE_RUSH_WEIGHTS = {
+    "target": 0.30,
+    "convert": 0.30,
+    "ref_gen": 0.20,
+    "ref_gen_styled": 0.20,
+}
+STYLE_RUSH_EPOCHS = 5
+
+# Varied extraction recipes for Dataset 3 (`ref_gen`):
+#   character_sheet  (30%) — 1 ref: isolated character(s) on clean white background
+#   char_and_env     (30%) — 2 refs: <Picture 1> character(s) + <Picture 2> empty environment
+#   environment_only (20%) — 1 ref: clean empty environment/background without characters
+#   prop_or_element  (20%) — 1 or 2 refs: isolated key object/prop (+ character if present)
+REF_GEN_RECIPES = (
+    "character_sheet",
+    "character_sheet",
+    "character_sheet",
+    "char_and_env",
+    "char_and_env",
+    "char_and_env",
+    "environment_only",
+    "environment_only",
+    "prop_or_element",
+    "prop_or_element",
+)
+
+VLM_PRIMARY_MODEL = "meta/muse-spark-1.3-contributor"
+VLM_FALLBACK_MODEL = "deepseek/deepseek-v4.1-flash"
+
+_REF_GEN_VLM_PROMPT = """You are preparing a reverse-reference training sample for an image generation model that uses `<Picture 1>`, `<Picture 2>` reference tags.
+
+Look closely at the attached image. Requested recipe: `{recipe}`.
+Target trigger phrase: `{trigger}`.
+
+Recipe meanings:
+- `character_sheet`: extract 1 reference (`<Picture 1>`) showing the main character(s) from the image isolated on a clean plain white studio background in a neutral front/three-quarter character-sheet pose, preserving exact face, hair, clothing and accessories in the same art style.
+- `char_and_env`: extract 2 references: `<Picture 1>` = the main character(s) isolated on a clean plain white background (character sheet); `<Picture 2>` = the exact environment/setting from the image with ALL characters completely removed (empty background).
+- `environment_only`: extract 1 reference (`<Picture 1>`) showing ONLY the environment/setting/architecture from the image with ALL characters completely removed.
+- `prop_or_element`: extract 1 reference (`<Picture 1>`) showing one distinctive object, prop, vehicle, creature or architectural focal element from the image isolated on a clean plain white background (or 2 refs if pairing a distinctive prop `<Picture 1>` with the main character `<Picture 2>`).
+
+Adaptation rule:
+- If the image has NO characters (pure landscape/interior) and the requested recipe asks for a character, switch to `environment_only` or `prop_or_element` instead of inventing a character.
+- If the image is a tight portrait with almost no visible background and the requested recipe asks for `environment_only`, switch to `character_sheet`.
+
+Return ONLY valid JSON (no markdown fences, no commentary) with this exact schema:
+{{
+  "recipe": "character_sheet | char_and_env | environment_only | prop_or_element",
+  "refs": [
+    {{
+      "role": "character | environment | prop",
+      "extract_prompt": "Clear single-paragraph edit instruction telling an image editor how to extract ONLY this element from the attached image onto a clean white background (or remove all characters for environment), keeping exact design, clothing, colours and details."
+    }}
+  ],
+  "scene_caption": "{trigger}, <detailed scene description written as a generation prompt that composes this exact target image using <Picture 1> (and <Picture 2> if 2 refs). Describe WHO/WHAT is in the scene, pose, action, framing, clothing, objects and setting. NEVER describe art style, rendering technique, line art, shading, colour palette or lighting mood — those belong exclusively to the trigger. Only mention a colour when it identifies a specific object (e.g. 'yellow hat').>"
+}}
+
+Strict rules:
+- `refs` must have 1 or 2 items (never 0, never >2).
+- `scene_caption` MUST start with `{trigger}, ` and MUST reference `<Picture 1>` (and `<Picture 2>` if there are 2 refs).
+"""
+
+
+def plan_ref_gen_recipes(images: list[Path], count: int) -> list[tuple[Path, str]]:
+    """Deterministically select `count` unique images and assign varied `ref_gen` recipes."""
+    pool = sorted(images, key=lambda p: p.name)
+    random.Random(PLAN_SEED + 1).shuffle(pool)
+    selected = pool[:min(count, len(pool))]
+    return [(img, REF_GEN_RECIPES[i % len(REF_GEN_RECIPES)]) for i, img in enumerate(selected)]
+
+
+def _strip_json_fences(text: str) -> str:
+    s = text.strip()
+    if s.startswith("```"):
+        lines = s.splitlines()
+        lines = lines[1:]
+        if lines and lines[-1].strip().startswith("```"):
+            lines = lines[:-1]
+        s = "\n".join(lines).strip()
+    return s
+
+
+def _validate_ref_gen_plan(plan: dict, trigger: str) -> dict:
+    refs = plan.get("refs")
+    if not isinstance(refs, list) or not (1 <= len(refs) <= 2):
+        raise ValueError(f"refs inválido (esperado 1 ou 2): {refs!r}")
+    clean_refs = []
+    for r in refs:
+        role = str(r.get("role") or "element").strip().lower()
+        ep = str(r.get("extract_prompt") or "").strip()
+        if not ep:
+            raise ValueError("extract_prompt vazio")
+        clean_refs.append({"role": role, "extract_prompt": ep})
+    cap = str(plan.get("scene_caption") or "").strip()
+    if not cap:
+        raise ValueError("scene_caption vazia")
+    if not cap.lower().startswith(trigger.lower()):
+        cap = f"{trigger}, {cap}"
+    for idx in range(1, len(clean_refs) + 1):
+        tag = f"<Picture {idx}>"
+        if tag not in cap:
+            raise ValueError(f"scene_caption não referencia {tag}: {cap[:120]!r}")
+    recipe = str(plan.get("recipe") or "character_sheet").strip().lower()
+    return {"recipe": recipe, "refs": clean_refs, "scene_caption": cap}
+
+
+def call_openrouter_ref_gen_vlm(image_path: Path, recipe: str, trigger: str, *,
+                                primary_model: str = VLM_PRIMARY_MODEL,
+                                fallback_model: str = VLM_FALLBACK_MODEL,
+                                timeout: float = 120.0) -> dict:
+    """Ask an OpenRouter VLM (throughput-sorted, minimal reasoning, no max_tokens)
+    to plan the reverse-reference extraction and `<Picture i>` scene caption."""
+    import base64
+    import urllib.request
+    from PIL import Image
+
+    api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("OPENROUTER_API_KEY não definida para planejar ref_gen")
+
+    with Image.open(image_path) as im:
+        im = im.convert("RGB")
+        if max(im.size) > 1024:
+            im.thumbnail((1024, 1024), Image.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=88)
+    data_url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    prompt_text = _REF_GEN_VLM_PROMPT.format(recipe=recipe, trigger=trigger)
+
+    last_err: Exception | None = None
+    for model_id in (primary_model, fallback_model):
+        if not model_id:
+            continue
+        payload = {
+            "model": model_id,
+            "provider": {"sort": "throughput"},
+            "reasoning": {"effort": "minimal"},
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt_text},
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                ],
+            }],
+        }
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "arrakis-trainero/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            content = body["choices"][0]["message"]["content"]
+            raw_plan = json.loads(_strip_json_fences(content))
+            validated = _validate_ref_gen_plan(raw_plan, trigger)
+            validated["vlm_model"] = model_id
+            return validated
+        except Exception as exc:
+            last_err = exc
+            continue
+    raise RuntimeError(f"VLM ref_gen falhou para {image_path.name}: {last_err}")
+
+
+def build_ref_gen_dataset(source_dir: Path, out_dir: Path, trigger: str, job, *,
+                          target_items: int = 100,
+                          budget_usd: float = 1.50,
+                          model: str = atlas.DEFAULT_CONVERT_MODEL,
+                          fallback_model: str | None = atlas.FALLBACK_CONVERT_MODEL,
+                          workers: int = CONVERT_WORKERS,
+                          vlm_fn=None,
+                          generate_fn=None) -> dict:
+    """Dataset 3 (`ref_gen`): reverse reference-generation pipeline.
+
+    From each original target image, extracts 1 or 2 references (character sheet,
+    character + empty environment, environment only, or isolated prop) in the
+    target style, and writes a scene caption referencing `<Picture 1>` / `<Picture 2>`.
+    Resumable and strictly capped by `budget_usd`.
+    """
+    from PIL import Image
+
+    vlm = vlm_fn or call_openrouter_ref_gen_vlm
+    out_dir.mkdir(parents=True, exist_ok=True)
+    plans_dir = out_dir / "_plans"
+    plans_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "control1").mkdir(parents=True, exist_ok=True)
+    (out_dir / "control2").mkdir(parents=True, exist_ok=True)
+
+    images = sorted(p for p in source_dir.iterdir()
+                    if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
+    assignments = plan_ref_gen_recipes(images, target_items)
+    if not assignments:
+        raise ValueError(f"nenhuma imagem encontrada em {source_dir}")
+
+    price_est = atlas.model_spec(model)["price"]
+    lock = threading.Lock()
+    state = {"spent": 0.0, "budget_hit": False, "failed": 0, "fallbacks": 0}
+    manifest_items: list[dict] = []
+
+    def process_one(idx: int, img_path: Path, recipe: str):
+        job.check_cancel()
+        name = f"rg_{idx:03d}_{img_path.stem}"
+        plan_file = plans_dir / f"{name}.json"
+
+        # 1. Load or create VLM extraction plan (resumable)
+        if plan_file.exists() and plan_file.stat().st_size > 0:
+            plan = json.loads(plan_file.read_text(encoding="utf-8"))
+        else:
+            try:
+                plan = vlm(img_path, recipe, trigger)
+            except Exception as exc:
+                with lock:
+                    state["failed"] += 1
+                job.log(f"⚠ ref_gen VLM {img_path.name}: {exc}")
+                return
+            plan_file.write_text(json.dumps(plan, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        refs = plan["refs"]
+        ctrl_paths: list[str] = []
+        target_out = out_dir / f"{name}.png"
+        txt_out = out_dir / f"{name}.txt"
+
+        # 2. Generate each extracted reference (with budget lock + resume)
+        for r_idx, ref_spec in enumerate(refs, 1):
+            c_path = out_dir / f"control{r_idx}" / f"{name}.png"
+            if c_path.exists() and c_path.stat().st_size > 0:
+                ctrl_paths.append(f"control{r_idx}/{name}.png")
+                continue
+            with lock:
+                if state["spent"] + price_est > budget_usd:
+                    state["budget_hit"] = True
+                    return
+                state["spent"] += price_est  # reserve
+
+            try:
+                with Image.open(img_path) as im:
+                    im_rgb = im.convert("RGB")
+                    raw, actual_cost, used_model = atlas.generate_with_fallback(
+                        model, ref_spec["extract_prompt"], im_rgb,
+                        fallback_model=fallback_model, generate_fn=generate_fn,
+                    )
+                with Image.open(io.BytesIO(raw)) as out_im:
+                    out_im.convert("RGB").save(c_path)
+                with lock:
+                    state["spent"] += (actual_cost - price_est)
+                    if used_model != model:
+                        state["fallbacks"] += 1
+                ctrl_paths.append(f"control{r_idx}/{name}.png")
+            except atlas.AccountError:
+                with lock:
+                    state["spent"] -= price_est
+                raise
+            except Exception as exc:
+                with lock:
+                    state["spent"] -= price_est
+                    state["failed"] += 1
+                job.log(f"⚠ ref_gen img {name} ctrl{r_idx}: {exc}")
+                return
+
+        if len(ctrl_paths) != len(refs):
+            return
+        if not (target_out.exists() and target_out.stat().st_size > 0):
+            with Image.open(img_path) as im:
+                im.convert("RGB").save(target_out)
+        txt_out.write_text(plan["scene_caption"], encoding="utf-8")
+
+        with lock:
+            manifest_items.append({
+                "name": name,
+                "source": img_path.name,
+                "recipe": plan["recipe"],
+                "target": f"{name}.png",
+                "caption": plan["scene_caption"],
+                "controls": ctrl_paths,
+                "roles": [r["role"] for r in refs],
+            })
+
+    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
+        futs = [ex.submit(process_one, i, p, rec) for i, (p, rec) in enumerate(assignments)]
+        for fut in futs:
+            fut.result()
+
+    manifest_items.sort(key=lambda x: x["name"])
+    (out_dir / "manifest.json").write_text(
+        json.dumps({"trigger": trigger, "items": manifest_items}, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    job.log(f"✔ Dataset 3 (ref_gen): {len(manifest_items)} itens | gasto ~${state['spent']:.2f} "
+            f"| fallbacks={state['fallbacks']} | falhas={state['failed']}")
+    return {
+        "items": len(manifest_items),
+        "spent_usd": round(state["spent"], 4),
+        "budget_hit": state["budget_hit"],
+        "fallbacks": state["fallbacks"],
+        "failed": state["failed"],
+    }
+
+
+def build_ref_gen_styled_dataset(ref_gen_dir: Path, out_dir: Path, trigger: str, job, *,
+                                 budget_usd: float = 1.50,
+                                 model: str = atlas.DEFAULT_CONVERT_MODEL,
+                                 fallback_model: str | None = atlas.FALLBACK_CONVERT_MODEL,
+                                 prompts: list[str] | None = None,
+                                 workers: int = CONVERT_WORKERS,
+                                 generate_fn=None) -> dict:
+    """Dataset 4 (`ref_gen_styled`): takes Dataset 3's extracted references and
+    restyles each reference into a radically different art style (3D, voxel,
+    photo, clay, cartoon...) while keeping the original target and `<Picture i>`
+    caption — teaching the LoRA to produce the trigger style regardless of the
+    input references' art style.
+    """
+    from PIL import Image
+
+    manifest_path = ref_gen_dir / "manifest.json"
+    if not manifest_path.exists():
+        raise FileNotFoundError(f"manifest.json não encontrado em {ref_gen_dir}")
+    src_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    src_items = src_manifest.get("items") or []
+    if not src_items:
+        return {"items": 0, "spent_usd": 0.0, "budget_hit": False, "fallbacks": 0, "failed": 0}
+
+    style_prompts = prompts or load_style_prompts()
+    blocky_pool, other_pool = split_prompt_pools(style_prompts)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "control1").mkdir(parents=True, exist_ok=True)
+    (out_dir / "control2").mkdir(parents=True, exist_ok=True)
+
+    price_est = atlas.model_spec(model)["price"]
+    lock = threading.Lock()
+    post_sem = threading.Semaphore(4)
+    state = {"spent": 0.0, "budget_hit": False, "failed": 0, "fallbacks": 0}
+    out_items: list[dict] = []
+
+    def pick_style(item_idx: int, ref_idx: int) -> str:
+        # Stratified 50%+ blocky/3D-geo and 50% other radical styles (photo/clay/cartoon)
+        k = item_idx * 2 + ref_idx
+        if blocky_pool and (k % 2 == 0 or not other_pool):
+            return blocky_pool[(k // 2) % len(blocky_pool)]
+        return other_pool[(k // 2) % len(other_pool)]
+
+    def process_one(idx: int, item: dict):
+        job.check_cancel()
+        name = item["name"]
+        src_ctrls = item["controls"]
+        styled_ctrls: list[str] = []
+        applied_styles: list[str] = []
+
+        for r_idx, rel_ctrl in enumerate(src_ctrls, 1):
+            src_c = ref_gen_dir / rel_ctrl
+            dst_c = out_dir / rel_ctrl
+            style_desc = pick_style(idx, r_idx - 1)
+            applied_styles.append(style_desc)
+
+            if dst_c.exists() and dst_c.stat().st_size > 0:
+                styled_ctrls.append(rel_ctrl)
+                continue
+            with lock:
+                if state["spent"] + price_est > budget_usd:
+                    state["budget_hit"] = True
+                    return
+                state["spent"] += price_est
+
+            prompt = CONVERT_PROMPT_TEMPLATE.format(style=style_desc)
+            try:
+                with Image.open(src_c) as ref_im:
+                    ref_rgb = ref_im.convert("RGB")
+                    raw, actual_cost, used_model = atlas.generate_with_fallback(
+                        model, prompt, ref_rgb,
+                        fallback_model=fallback_model, generate_fn=generate_fn,
+                    )
+                    with Image.open(io.BytesIO(raw)) as gen_im:
+                        gen_rgb = gen_im.convert("RGB")
+                        if gen_rgb.size != ref_rgb.size:
+                            gen_rgb = gen_rgb.resize(ref_rgb.size, Image.LANCZOS)
+                        with post_sem:
+                            matched = match_colours(gen_rgb, ref_rgb)
+                        matched.save(dst_c)
+                with lock:
+                    state["spent"] += (actual_cost - price_est)
+                    if used_model != model:
+                        state["fallbacks"] += 1
+                styled_ctrls.append(rel_ctrl)
+            except atlas.AccountError:
+                with lock:
+                    state["spent"] -= price_est
+                raise
+            except Exception as exc:
+                with lock:
+                    state["spent"] -= price_est
+                    state["failed"] += 1
+                job.log(f"⚠ ref_gen_styled {name} ctrl{r_idx}: {exc}")
+                return
+
+        if len(styled_ctrls) != len(src_ctrls):
+            return
+        dst_target = out_dir / item["target"]
+        if not (dst_target.exists() and dst_target.stat().st_size > 0):
+            shutil.copy2(ref_gen_dir / item["target"], dst_target)
+        (out_dir / f"{name}.txt").write_text(item["caption"], encoding="utf-8")
+
+        with lock:
+            out_items.append({
+                **item,
+                "controls": styled_ctrls,
+                "ref_styles": applied_styles,
+            })
+
+    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
+        futs = [ex.submit(process_one, i, it) for i, it in enumerate(src_items)]
+        for fut in futs:
+            fut.result()
+
+    out_items.sort(key=lambda x: x["name"])
+    (out_dir / "manifest.json").write_text(
+        json.dumps({"trigger": trigger, "items": out_items}, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    job.log(f"✔ Dataset 4 (ref_gen_styled): {len(out_items)} itens | gasto ~${state['spent']:.2f} "
+            f"| fallbacks={state['fallbacks']} | falhas={state['failed']}")
+    return {
+        "items": len(out_items),
+        "spent_usd": round(state["spent"], 4),
+        "budget_hit": state["budget_hit"],
+        "fallbacks": state["fallbacks"],
+        "failed": state["failed"],
+    }

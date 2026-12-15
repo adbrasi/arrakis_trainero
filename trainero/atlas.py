@@ -86,6 +86,12 @@ CONVERT_MODELS: dict[str, dict] = {
         "frame": {"kind": "ratios", "ratios": _NANO_RATIOS},
         "extra": {"resolution": "1k"},
     },
+    "google/nano-banana-3/edit": {
+        "label": "Nano Banana 3", "price": 0.034,
+        "images_field": "reference_images",
+        "frame": {"kind": "ratios", "ratios": _NANO_RATIOS},
+        "extra": {"resolution": "1k"},
+    },
     "minimax/h3-image-developer/edit": {
         "label": "MiniMax H3-Image (Developer)", "price": 0.023,
         "images_field": "reference_images",
@@ -95,9 +101,10 @@ CONVERT_MODELS: dict[str, dict] = {
         "extra": {"output_format": "png"},
     },
 }
-# The owner's pick: cheapest per image at quality low, and its free-size frame
-# renders the source ratio itself, so the crop is ~0.
+# The owner's pick: cheapest per image at quality low ($0.008 vs $0.034 for
+# Nano Banana 3), and its free-size frame renders the source ratio itself.
 DEFAULT_CONVERT_MODEL = "openai/gpt-image-2.6-flare/edit"
+FALLBACK_CONVERT_MODEL = "google/nano-banana-3/edit"
 
 # Atlas fails a moderated prediction with this business code (docs/errors).
 _MODERATION_CODE = 1039
@@ -265,3 +272,25 @@ def generate(model_id: str, prompt: str, image, frame_fields: dict,
             raise ImageGenError(f"previsão {prediction} não terminou em {timeout:.0f}s")
         time.sleep(POLL_INTERVAL)
         data = _request(f"{API_BASE}/prediction/{prediction}", None, timeout=60)
+
+
+def generate_with_fallback(model_id: str, prompt: str, image, *,
+                           fallback_model: str | None = FALLBACK_CONVERT_MODEL,
+                           timeout: float = 600.0,
+                           generate_fn=None) -> tuple[bytes, float, str]:
+    """Run `generate` on `model_id` and automatically fall back to `fallback_model`
+    when the primary model refuses or fails (never on AccountError).
+    Returns `(image_bytes, cost_usd, used_model_id)`."""
+    gen = generate_fn or generate
+    _, fields = output_frame(model_id, *image.size)
+    try:
+        raw, cost = gen(model_id, prompt, image, fields, timeout=timeout)
+        return raw, cost, model_id
+    except AccountError:
+        raise
+    except (RefusedError, ImageGenError):
+        if not fallback_model or fallback_model == model_id:
+            raise
+        _, fb_fields = output_frame(fallback_model, *image.size)
+        raw, cost = gen(fallback_model, prompt, image, fb_fields, timeout=timeout)
+        return raw, cost, fallback_model
