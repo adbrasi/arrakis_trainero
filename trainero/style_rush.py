@@ -919,8 +919,32 @@ REF_GEN_RECIPES = (
     "prop_or_element",
 )
 
-VLM_PRIMARY_MODEL = "meta/muse-spark-1.3-contributor"
-VLM_FALLBACK_MODEL = "deepseek/deepseek-v4.1-flash"
+VLM_PRIMARY_MODEL = "anthropic/claude-haiku-5.5"
+VLM_FALLBACK_MODEL = "meta/muse-spark-1.3-contributor"
+
+# Chroma-key restyle augmentation for Dataset 2 (`convert`):
+# 75% solid magenta (#FF00FF), 25% solid chroma green (#00FF00).
+CHROMA_MAGENTA_SHARE = 0.75
+
+_CHROMA_BG_PROMPT_TEMPLATE = (
+    "Replace the ENTIRE background of this image with a completely uniform, flat, solid "
+    "{colour_name} ({colour_hex}) chroma-key backdrop edge to edge — zero shadows, zero floor, "
+    "zero gradients, zero props or scenery left in the background.\n\n"
+    "Keep the foreground character(s) / main subject(s) 100% IDENTICAL to the original image: "
+    "exact same art style, exact same line work, shading, colours, pose, expression, clothing, "
+    "hair, framing, size and position in the canvas. Crisp, clean edges against the flat "
+    "{colour_name} background."
+)
+
+_CHROMA_RESTYLE_PROMPT_TEMPLATE = (
+    "Redraw ONLY the foreground character(s) / main subject(s) in a radically different art style: {style}.\n\n"
+    "Change the subject's art style for real, not like a filter — rebuild anatomy, proportions, "
+    "3D depth, silhouette, line work, shading and materials in the new style, while keeping the "
+    "exact same character identity, pose, expression, clothing, framing, position and colours.\n\n"
+    "CRITICAL BACKGROUND RULE: Keep the ENTIRE background as the EXACT same flat, uniform, solid "
+    "{colour_name} ({colour_hex}) chroma-key backdrop edge to edge. Do NOT add a floor, ground, "
+    "sky, shadows, scenery or lighting gradients to the background."
+)
 
 _REF_GEN_VLM_PROMPT = """You are preparing a reverse-reference training sample for an image generation model that uses `<Picture 1>`, `<Picture 2>` reference tags.
 
@@ -1318,6 +1342,167 @@ def build_ref_gen_styled_dataset(ref_gen_dir: Path, out_dir: Path, trigger: str,
             f"| fallbacks={state['fallbacks']} | falhas={state['failed']}")
     return {
         "items": len(out_items),
+        "spent_usd": round(state["spent"], 4),
+        "budget_hit": state["budget_hit"],
+        "fallbacks": state["fallbacks"],
+        "failed": state["failed"],
+    }
+
+
+def build_chroma_convert_pairs(source_dir: Path, convert_dir: Path, trigger: str, job, *,
+                               count: int = 16,
+                               magenta_share: float = CHROMA_MAGENTA_SHARE,
+                               budget_usd: float = 0.40,
+                               model: str = atlas.DEFAULT_CONVERT_MODEL,
+                               fallback_model: str | None = atlas.FALLBACK_CONVERT_MODEL,
+                               prompts: list[str] | None = None,
+                               caption_fn=convert_caption_ref,
+                               workers: int = CONVERT_WORKERS,
+                               generate_fn=None) -> dict:
+    """Append `count` chroma-key conversion pairs (75% magenta #FF00FF, 25% green #00FF00)
+    into `convert_dir` so the LoRA learns to preserve flat chroma-key backgrounds during
+    restyle without hallucinating floors or scenery.
+
+    Two edit calls per pair:
+      1. Official target image -> replace background with flat solid magenta/green -> new target
+      2. New chroma target -> restyle foreground into a radical different style keeping the
+         exact same flat magenta/green background -> control
+    """
+    from PIL import Image
+
+    images = sorted(p for p in source_dir.iterdir()
+                    if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
+    if not images or count <= 0:
+        return {"pairs": 0, "magenta": 0, "green": 0, "spent_usd": 0.0, "fallbacks": 0, "failed": 0}
+
+    rng = random.Random(PLAN_SEED + 77)
+    pool = list(images)
+    rng.shuffle(pool)
+    chosen = pool[:min(count, len(pool))]
+
+    n_magenta = round(len(chosen) * magenta_share)
+    colours = [("bright magenta", "#FF00FF")] * n_magenta + [
+        ("bright chroma-key green", "#00FF00")
+    ] * (len(chosen) - n_magenta)
+
+    style_prompts = prompts or load_style_prompts()
+    blocky_pool, other_pool = split_prompt_pools(style_prompts)
+    convert_dir.mkdir(parents=True, exist_ok=True)
+    (convert_dir / "control").mkdir(parents=True, exist_ok=True)
+    caption = caption_fn(trigger)
+    price_est = atlas.model_spec(model)["price"]
+
+    lock = threading.Lock()
+    state = {"spent": 0.0, "budget_hit": False, "fallbacks": 0, "failed": 0,
+             "pairs": 0, "magenta": 0, "green": 0}
+
+    def pick_style(i: int) -> str:
+        if blocky_pool and (i % 2 == 0 or not other_pool):
+            return blocky_pool[(i // 2) % len(blocky_pool)]
+        return other_pool[(i // 2) % len(other_pool)]
+
+    def process_one(idx: int, img_path: Path, colour_name: str, colour_hex: str):
+        job.check_cancel()
+        name = f"chroma_{idx:03d}"
+        tgt_out = convert_dir / f"{name}.png"
+        ctrl_out = convert_dir / "control" / f"{name}.png"
+        txt_out = convert_dir / f"{name}.txt"
+
+        # Step 1: swap background of official art to solid magenta / green -> target
+        if not (tgt_out.exists() and tgt_out.stat().st_size > 0):
+            with lock:
+                if state["spent"] + price_est > budget_usd:
+                    state["budget_hit"] = True
+                    return
+                state["spent"] += price_est
+            bg_prompt = _CHROMA_BG_PROMPT_TEMPLATE.format(
+                colour_name=colour_name, colour_hex=colour_hex,
+            )
+            try:
+                with Image.open(img_path) as im:
+                    im_rgb = im.convert("RGB")
+                    raw, cost, used = atlas.generate_with_fallback(
+                        model, bg_prompt, im_rgb,
+                        fallback_model=fallback_model, generate_fn=generate_fn,
+                    )
+                    with Image.open(io.BytesIO(raw)) as out_im:
+                        out_rgb = out_im.convert("RGB")
+                        if out_rgb.size != im_rgb.size:
+                            out_rgb = out_rgb.resize(im_rgb.size, Image.LANCZOS)
+                        out_rgb.save(tgt_out)
+                with lock:
+                    state["spent"] += (cost - price_est)
+                    if used != model:
+                        state["fallbacks"] += 1
+            except atlas.AccountError:
+                with lock:
+                    state["spent"] -= price_est
+                raise
+            except Exception as exc:
+                with lock:
+                    state["spent"] -= price_est
+                    state["failed"] += 1
+                job.log(f"⚠ chroma bg {name}: {exc}")
+                return
+
+        # Step 2: restyle foreground keeping flat chroma background -> control
+        if not (ctrl_out.exists() and ctrl_out.stat().st_size > 0):
+            with lock:
+                if state["spent"] + price_est > budget_usd:
+                    state["budget_hit"] = True
+                    return
+                state["spent"] += price_est
+            style_desc = pick_style(idx)
+            restyle_prompt = _CHROMA_RESTYLE_PROMPT_TEMPLATE.format(
+                style=style_desc, colour_name=colour_name, colour_hex=colour_hex,
+            )
+            try:
+                with Image.open(tgt_out) as tgt_im:
+                    tgt_rgb = tgt_im.convert("RGB")
+                    raw, cost, used = atlas.generate_with_fallback(
+                        model, restyle_prompt, tgt_rgb,
+                        fallback_model=fallback_model, generate_fn=generate_fn,
+                    )
+                    with Image.open(io.BytesIO(raw)) as gen_im:
+                        gen_rgb = gen_im.convert("RGB")
+                        if gen_rgb.size != tgt_rgb.size:
+                            gen_rgb = gen_rgb.resize(tgt_rgb.size, Image.LANCZOS)
+                        gen_rgb.save(ctrl_out)
+                with lock:
+                    state["spent"] += (cost - price_est)
+                    if used != model:
+                        state["fallbacks"] += 1
+            except atlas.AccountError:
+                with lock:
+                    state["spent"] -= price_est
+                raise
+            except Exception as exc:
+                with lock:
+                    state["spent"] -= price_est
+                    state["failed"] += 1
+                job.log(f"⚠ chroma restyle {name}: {exc}")
+                return
+
+        txt_out.write_text(caption, encoding="utf-8")
+        with lock:
+            state["pairs"] += 1
+            if colour_hex == "#FF00FF":
+                state["magenta"] += 1
+            else:
+                state["green"] += 1
+
+    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
+        futs = [ex.submit(process_one, i, p, cname, chex)
+                for i, (p, (cname, chex)) in enumerate(zip(chosen, colours))]
+        for fut in futs:
+            fut.result()
+
+    job.log(f"✔ Chroma-key convert: {state['pairs']} pares "
+            f"(magenta={state['magenta']}, verde={state['green']}) | gasto ~${state['spent']:.2f}")
+    return {
+        "pairs": state["pairs"],
+        "magenta": state["magenta"],
+        "green": state["green"],
         "spent_usd": round(state["spent"], 4),
         "budget_hit": state["budget_hit"],
         "fallbacks": state["fallbacks"],

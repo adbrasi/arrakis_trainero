@@ -132,6 +132,34 @@ class TestStyleRushV2(unittest.TestCase):
                 for rel in it["controls"]:
                     self.assertTrue((rgs_dir / rel).exists())
 
+    def test_vlm_default_is_haiku_55_and_chroma_pairs_split_75_25(self):
+        self.assertEqual(sr.VLM_PRIMARY_MODEL, "anthropic/claude-haiku-5.5")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            conv = root / "convert"
+            src.mkdir()
+            for i in range(8):
+                Image.new("RGB", (256, 144), (20 * i, 120, 180)).save(src / f"art_{i:02d}.png")
+
+            def fake_gen(model_id, prompt, image, fields, timeout=600.0):
+                return _png_bytes((255, 0, 255), image.size), 0.008
+
+            stats = sr.build_chroma_convert_pairs(
+                src, conv, "ohmyloven style", FakeJob(),
+                count=8, budget_usd=1.0, workers=2, generate_fn=fake_gen,
+            )
+            self.assertEqual(stats["pairs"], 8)
+            self.assertEqual(stats["magenta"], 6)  # 75%
+            self.assertEqual(stats["green"], 2)    # 25%
+            for i in range(8):
+                self.assertTrue((conv / f"chroma_{i:03d}.png").exists())
+                self.assertTrue((conv / "control" / f"chroma_{i:03d}.png").exists())
+                self.assertEqual(
+                    (conv / f"chroma_{i:03d}.txt").read_text(encoding="utf-8"),
+                    "Convert the style of <Picture 1> to the ohmyloven style.",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
