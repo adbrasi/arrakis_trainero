@@ -83,6 +83,70 @@ def ref_style_caption(trigger: str, style_ref: str = "<Picture 1>",
             f"convert the style of {content_ref} to the {styled}.")
 
 
+_DIRECTIONAL_CONVERT_TEMPLATES = (
+    "Redraw {ref} completely in {styled}, preserving the exact composition, poses, "
+    "objects, and framing while replacing all original rendering, geometry, shading, "
+    "and textures with {styled}.",
+    "Convert the style of {ref} to the {styled}, keeping the same layout, subjects, "
+    "and camera angle while transforming all surfaces, proportions, and lighting into {styled}.",
+    "Transform {ref} into {styled}. Keep every character, object, pose, and spatial "
+    "arrangement from {ref}, and completely replace the original medium, line work, "
+    "and surface rendering with {styled}.",
+    "Restyle {ref} into {styled}, maintaining the original framing, subject placement, "
+    "and expressions while redrawing the entire scene from scratch in {styled}.",
+)
+
+
+def _strip_leading_trigger(caption: str, trigger: str) -> str:
+    s = caption.strip()
+    for prefix in (_trigger_with_style(trigger), trigger.strip()):
+        if prefix and s.lower().startswith(prefix.lower()):
+            s = s[len(prefix):].lstrip(" ,.:;-")
+            break
+    return s.strip()
+
+
+def convert_caption_directional(trigger: str, index: int = 0,
+                                ref: str = "<Picture 1>") -> str:
+    """Rich medium-length directional restyle prompt (4 natural variants) that
+    explicitly names what to preserve and what to replace — works far better on
+    MiniMax-H3-Image than a bare 9-word static phrase."""
+    styled = _trigger_with_style(trigger)
+    tmpl = _DIRECTIONAL_CONVERT_TEMPLATES[index % len(_DIRECTIONAL_CONVERT_TEMPLATES)]
+    return tmpl.format(ref=ref, styled=styled)
+
+
+def convert_caption_native_3part(trigger: str, scene_caption: str,
+                                 ref: str = "<Picture 1>") -> str:
+    """Zero-cost native MiniMax-H3-Image 3-part edit prompt (<Picture 1> +
+    <Subject 1> + preservation clause + visual delta) built by reusing the
+    scene description already captioned for Dataset 1 (`target`)."""
+    styled = _trigger_with_style(trigger)
+    body = _strip_leading_trigger(scene_caption, trigger)
+    if not body:
+        return convert_caption_directional(trigger, 0, ref=ref)
+    body = body.rstrip(".")
+    return (
+        f"The scene in {ref} is <Subject 1>. The target image completely redraws "
+        f"<Subject 1> in {styled}. <Subject 1> is partially preserved: its "
+        f"composition, poses, object placement, and framing remain unchanged, while "
+        f"its original rendering style, geometry, shading, and textures are completely "
+        f"replaced with {styled}: {body}."
+    )
+
+
+def convert_caption_hybrid(trigger: str, index: int = 0,
+                           scene_caption: str | None = None,
+                           ref: str = "<Picture 1>") -> str:
+    """Style Rush v3 Official convert captioner (50% directional / 50% native
+    MiniMax-H3-Image 3-part). Even indices use the native 3-part structure when
+    a Dataset 1 scene caption is available; odd indices use the directional
+    templates so both short user prompts and expanded PE prompts work."""
+    if scene_caption and scene_caption.strip() and (index % 2 == 0):
+        return convert_caption_native_3part(trigger, scene_caption, ref=ref)
+    return convert_caption_directional(trigger, index // 2, ref=ref)
+
+
 PROMPTS_FILE = REPO_DIR / "data" / "style_prompts.txt"
 
 # Keywords identifying the radical blocky / 3D-geometry / game-engine pool
@@ -230,6 +294,81 @@ def attempt_order(usable: list[Path]) -> list[str]:
     return order
 
 
+# Style Rush v3 Official 5-category stratification (25/20/20/20/15):
+# Covers every real-world source domain the owner converts from:
+#   photo         (25%) — live-action, DSLR, 35mm, studio, street, documentary
+#   other_anime   (20%) — other anime styles, manhwa/webtoon, 3D gacha anime, manga
+#   3d_cgi        (20%) — UE5 PBR, Blender Cycles/viewports, AAA RPG, Pixar 3D, low-poly
+#   cartoon_voxel (20%) — Western 2D cartoons, comic books, clay/toys, Minecraft/Roblox/voxel
+#   traditional   (15%) — oil, watercolor, acrylic, ukiyo-e, linocut, stained glass, mosaic
+STYLE_CATEGORY_WEIGHTS = {
+    "photo": 0.25,
+    "other_anime": 0.20,
+    "3d_cgi": 0.20,
+    "cartoon_voxel": 0.20,
+    "traditional": 0.15,
+}
+
+# 20-slot deterministic stratification cycle -> exact 25/20/20/20/15 distribution
+STYLE_CATEGORY_CYCLE = (
+    "photo", "other_anime", "3d_cgi", "cartoon_voxel", "traditional",
+    "photo", "other_anime", "3d_cgi", "cartoon_voxel", "photo",
+    "other_anime", "3d_cgi", "cartoon_voxel", "traditional", "photo",
+    "other_anime", "3d_cgi", "cartoon_voxel", "traditional", "photo",
+)
+
+_CATEGORY_KEYWORDS = {
+    "photo": (
+        "photorealistic", "photograph", "live-action", "dslr", "35mm",
+        "documentary", "cosplay", "smartphone", "photojournalism",
+        "period drama film", "independent cinema", "stage theater", "mirrorless", "photo:",
+    ),
+    "other_anime": (
+        "anime", "manhwa", "webtoon", "manga", "ova cel", "shonen", "seinen",
+        "shojo", "light-novel", "donghua", "jrpg", "visual-novel",
+        "digital fantasy concept art", "digital gouache fantasy",
+        "fighting-game character art", "storybook watercolor anime",
+    ),
+    "3d_cgi": (
+        "unreal engine", "blender", "hollywood vfx", "aaa rpg", "animated feature film cgi",
+        "zbrush", "low poly", "low-poly", "playstation 1", "nintendo 64",
+        "budget cgi", "vrml", "dreamcast", "cad industrial", "resin statue",
+        "wargaming diorama", "origami 3d",
+    ),
+    "cartoon_voxel": (
+        "minecraft", "roblox", "voxel", "brick", "cartoon", "comic book",
+        "ligne claire", "claymation", "funko", "plush", "pixel art", "playmobil",
+        "duplo", "flash vector", "cutout", "doodle", "crayon", "ms paint",
+        "caricature", "comix", "amigurumi", "needle-felted", "action figure",
+        "wooden peg", "ceramic figurine", "papercraft",
+    ),
+    "traditional": (
+        "oil painting", "ukiyo-e", "woodblock", "watercolor", "watercolour",
+        "acrylic painting", "gouache editorial", "linocut", "chalk pastel",
+        "colored-pencil", "coloured-pencil", "ink-and-wash", "stained glass",
+        "mosaic", "cross-stitch", "cubist", "illuminated manuscript",
+    ),
+}
+
+
+def classify_style_category(prompt: str) -> str:
+    """Classify a conversion style descriptor into one of the 5 Style Rush v3 domains."""
+    low = prompt.lower()
+    # Order matters: check photo / other_anime / 3d_cgi / traditional / cartoon_voxel
+    for cat in ("3d_cgi", "other_anime", "traditional", "photo", "cartoon_voxel"):
+        if any(kw in low for kw in _CATEGORY_KEYWORDS[cat]):
+            return cat
+    return "cartoon_voxel"
+
+
+def split_style_categories(prompts: list[str]) -> dict[str, list[str]]:
+    """Group prompts into the 5 Style Rush v3 categories (non-empty buckets only)."""
+    buckets: dict[str, list[str]] = {c: [] for c in STYLE_CATEGORY_WEIGHTS}
+    for p in prompts:
+        buckets[classify_style_category(p)].append(p)
+    return {c: items for c, items in buckets.items() if items}
+
+
 def is_blocky_prompt(prompt: str) -> bool:
     """True when the style descriptor belongs to the radical blocky / voxel /
     Roblox / low-poly / Blender-viewport / retro-3D geometry pool."""
@@ -262,23 +401,29 @@ def attempt_at(i: int, prompts: list[str], order: list[str]) -> dict:
     pairing — the queue and the runner must not drift apart.
 
     The images are walked in rounds: attempts 0..n-1 take every image once,
-    the next n take every image again, and so on. When both the blocky/3D-geo
-    pool and the other-styles pool are present, positions alternate between
-    them (`(pos + round) % 2 == 0` -> blocky) so at least 50% of every run is
-    guaranteed to be Minecraft / Roblox / voxel / low-poly / Blender-viewport
+    the next n take every image again, and so on. When the prompt list spans
+    multiple Style Rush v3 categories (photo, other_anime, 3d_cgi, cartoon_voxel,
+    traditional), positions follow the 20-slot 25/20/20/20/15 stratification
+    cycle so every conversion dataset covers live-action photography, other
+    animes, 3D/Blender renders, cartoons/voxels and traditional media evenly,
     while reused images still get a distinct style on every round.
     """
     pos = i % len(order)
     round_idx = i // len(order)
     source = order[pos]
-    blocky, other = split_prompt_pools(prompts)
-    if blocky and other:
-        pool = blocky if (pos + round_idx) % 2 == 0 else other
-        style = _style_order(source, pool)[(round_idx // 2) % len(pool)]
+    cats = split_style_categories(prompts)
+    if len(cats) >= 3:
+        wanted = STYLE_CATEGORY_CYCLE[(pos + round_idx * 7) % len(STYLE_CATEGORY_CYCLE)]
+        if wanted not in cats:
+            avail = sorted(cats)
+            wanted = avail[(pos + round_idx) % len(avail)]
+        pool = cats[wanted]
+        style = _style_order(source, pool)[round_idx % len(pool)]
     else:
         style = _style_order(source, prompts)[round_idx % len(prompts)]
     return {"attempt": f"slot_{i:03d}",
             "style": style,
+            "category": classify_style_category(style),
             "prompt": CONVERT_PROMPT_TEMPLATE.format(style=style),
             "source": source}
 
@@ -889,17 +1034,30 @@ def build_ref_style_dataset(convert_dir: Path, ref_dir: Path, n_images: int,
 
 
 # ---------------------------------------------------------------------------
-# Style Rush v2: 30% T2I / 30% convert / 20% ref_gen / 20% ref_gen_styled
-# (~5 epochs) — reverse reference extraction + multi-style reference training
+# Style Rush v3 Official: 35% T2I / 35% convert / 15% ref_gen / 15% ref_gen_styled
+# (~10 epochs at 1.0 MP on Fizgig) — balanced 5-category styles, chroma-key,
+# multi-aspect-ratio paired crops, and hybrid native 3-part H3-Image captions
 # ---------------------------------------------------------------------------
 
 STYLE_RUSH_WEIGHTS = {
-    "target": 0.30,
-    "convert": 0.30,
-    "ref_gen": 0.20,
-    "ref_gen_styled": 0.20,
+    "target": 0.35,
+    "convert": 0.35,
+    "ref_gen": 0.15,
+    "ref_gen_styled": 0.15,
 }
-STYLE_RUSH_EPOCHS = 5
+STYLE_RUSH_EPOCHS = 10
+STYLE_RUSH_TRAIN_MP = 1.0
+STYLE_RUSH_DEFAULT_TRAINER = "fizgig"
+
+# Multi-aspect-ratio schedule applied across all 4 datasets (60% original,
+# 20% 1:1 square, 12% 3:4 portrait, 8% 9:16 vertical) so models trained on
+# 16:9 anime stills generalize cleanly to square and portrait frames.
+DEFAULT_ASPECT_SCHEDULE: tuple[tuple[str, float | None, float], ...] = (
+    ("original", None, 0.60),
+    ("1:1", 1.0, 0.20),
+    ("3:4", 3.0 / 4.0, 0.12),
+    ("9:16", 9.0 / 16.0, 0.08),
+)
 
 # Varied extraction recipes for Dataset 3 (`ref_gen`):
 #   character_sheet  (30%) — 1 ref: isolated character(s) on clean white background
@@ -1256,7 +1414,7 @@ def build_ref_gen_styled_dataset(ref_gen_dir: Path, out_dir: Path, trigger: str,
         return {"items": 0, "spent_usd": 0.0, "budget_hit": False, "fallbacks": 0, "failed": 0}
 
     style_prompts = prompts or load_style_prompts()
-    blocky_pool, other_pool = split_prompt_pools(style_prompts)
+    cat_pools = split_style_categories(style_prompts)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "control1").mkdir(parents=True, exist_ok=True)
     (out_dir / "control2").mkdir(parents=True, exist_ok=True)
@@ -1268,11 +1426,13 @@ def build_ref_gen_styled_dataset(ref_gen_dir: Path, out_dir: Path, trigger: str,
     out_items: list[dict] = []
 
     def pick_style(item_idx: int, ref_idx: int) -> str:
-        # Stratified 50%+ blocky/3D-geo and 50% other radical styles (photo/clay/cartoon)
+        # Style Rush v3 balanced 5-category stratification (25/20/20/20/15)
         k = item_idx * 2 + ref_idx
-        if blocky_pool and (k % 2 == 0 or not other_pool):
-            return blocky_pool[(k // 2) % len(blocky_pool)]
-        return other_pool[(k // 2) % len(other_pool)]
+        if len(cat_pools) >= 3:
+            wanted = STYLE_CATEGORY_CYCLE[k % len(STYLE_CATEGORY_CYCLE)]
+            pool = cat_pools.get(wanted) or style_prompts
+            return pool[(k // len(STYLE_CATEGORY_CYCLE) + item_idx) % len(pool)]
+        return style_prompts[k % len(style_prompts)]
 
     def process_one(idx: int, item: dict):
         job.check_cancel()
@@ -1305,7 +1465,7 @@ def build_ref_gen_styled_dataset(ref_gen_dir: Path, out_dir: Path, trigger: str,
                         fallback_model=fallback_model, generate_fn=generate_fn,
                     )
                     with Image.open(io.BytesIO(raw)) as gen_im:
-                        gen_rgb = gen_im.convert("RGB")
+                        gen_rgb = _to_rgb_on_white(gen_im)
                         if gen_rgb.size != ref_rgb.size:
                             gen_rgb = gen_rgb.resize(ref_rgb.size, Image.LANCZOS)
                         with post_sem:
@@ -1399,7 +1559,7 @@ def build_chroma_convert_pairs(source_dir: Path, convert_dir: Path, trigger: str
     ] * (len(chosen) - n_magenta)
 
     style_prompts = prompts or load_style_prompts()
-    blocky_pool, other_pool = split_prompt_pools(style_prompts)
+    cat_pools = split_style_categories(style_prompts)
     convert_dir.mkdir(parents=True, exist_ok=True)
     (convert_dir / "control").mkdir(parents=True, exist_ok=True)
     caption = caption_fn(trigger)
@@ -1410,9 +1570,11 @@ def build_chroma_convert_pairs(source_dir: Path, convert_dir: Path, trigger: str
              "pairs": 0, "magenta": 0, "green": 0}
 
     def pick_style(i: int) -> str:
-        if blocky_pool and (i % 2 == 0 or not other_pool):
-            return blocky_pool[(i // 2) % len(blocky_pool)]
-        return other_pool[(i // 2) % len(other_pool)]
+        if len(cat_pools) >= 3:
+            wanted = STYLE_CATEGORY_CYCLE[i % len(STYLE_CATEGORY_CYCLE)]
+            pool = cat_pools.get(wanted) or style_prompts
+            return pool[(i // len(STYLE_CATEGORY_CYCLE) + i) % len(pool)]
+        return style_prompts[i % len(style_prompts)]
 
     def process_one(idx: int, img_path: Path, colour_name: str, colour_hex: str):
         job.check_cancel()
@@ -1439,7 +1601,7 @@ def build_chroma_convert_pairs(source_dir: Path, convert_dir: Path, trigger: str
                         fallback_model=fallback_model, generate_fn=generate_fn,
                     )
                     with Image.open(io.BytesIO(raw)) as out_im:
-                        out_rgb = out_im.convert("RGB")
+                        out_rgb = _to_rgb_on_white(out_im)
                         if out_rgb.size != im_rgb.size:
                             out_rgb = out_rgb.resize(im_rgb.size, Image.LANCZOS)
                         out_rgb.save(tgt_out)
@@ -1477,7 +1639,7 @@ def build_chroma_convert_pairs(source_dir: Path, convert_dir: Path, trigger: str
                         fallback_model=fallback_model, generate_fn=generate_fn,
                     )
                     with Image.open(io.BytesIO(raw)) as gen_im:
-                        gen_rgb = gen_im.convert("RGB")
+                        gen_rgb = _to_rgb_on_white(gen_im)
                         if gen_rgb.size != tgt_rgb.size:
                             gen_rgb = gen_rgb.resize(tgt_rgb.size, Image.LANCZOS)
                         gen_rgb.save(ctrl_out)
@@ -1520,4 +1682,225 @@ def build_chroma_convert_pairs(source_dir: Path, convert_dir: Path, trigger: str
         "budget_hit": state["budget_hit"],
         "fallbacks": state["fallbacks"],
         "failed": state["failed"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Style Rush v3 Official: Multi-Aspect-Ratio Paired Cropping & Cost Estimator
+# ---------------------------------------------------------------------------
+
+def pick_aspect_ratio(name: str,
+                      schedule: tuple[tuple[str, float | None, float], ...] = DEFAULT_ASPECT_SCHEDULE
+                      ) -> tuple[str, float | None]:
+    """Deterministically assign a target aspect ratio (`(label, ratio_or_None)`)
+    from `schedule` using the item name so runs are reproducible."""
+    r = random.Random(f"{PLAN_SEED}:aspect:{name}").random()
+    acc = 0.0
+    for label, ratio, share in schedule:
+        acc += share
+        if r < acc:
+            return label, ratio
+    return schedule[-1][0], schedule[-1][1]
+
+
+def smart_crop_box(image, target_ratio: float) -> tuple[int, int, int, int]:
+    """Compute a `(x0, y0, x1, y1)` crop box with aspect ratio `target_ratio`
+    centered on the highest visual energy (edge/gradient) region so characters
+    and focal subjects stay inside the frame without needing any VLM call."""
+    import numpy as np
+
+    w, h = image.size
+    cur = w / max(1, h)
+    if abs(cur - target_ratio) / max(cur, target_ratio) < 0.02:
+        return (0, 0, w, h)
+
+    if cur > target_ratio:
+        crop_h = h
+        crop_w = max(32, min(w, int(round(h * target_ratio))))
+    else:
+        crop_w = w
+        crop_h = max(32, min(h, int(round(w / target_ratio))))
+
+    # Downsampled luminance gradient energy map for fast subject-aware centering
+    thumb_w = min(160, max(32, w // 8))
+    thumb_h = min(160, max(32, h // 8))
+    gray = np.asarray(image.convert("L").resize((thumb_w, thumb_h)), dtype=np.float32)
+    gx = np.abs(np.diff(gray, axis=1, prepend=gray[:, :1]))
+    gy = np.abs(np.diff(gray, axis=0, prepend=gray[:1, :]))
+    energy = gx + gy
+    # Slight mild center preference so edge borders/logos never hijack the crop
+    yy, xx = np.mgrid[0:thumb_h, 0:thumb_w]
+    cx_bias = 1.0 - 0.35 * (((xx / max(1, thumb_w - 1)) - 0.5) * 2.0) ** 2
+    cy_bias = 1.0 - 0.35 * (((yy / max(1, thumb_h - 1)) - 0.5) * 2.0) ** 2
+    weights = energy * cx_bias * cy_bias + 1e-4
+
+    if crop_w < w:
+        col_w = weights.sum(axis=0)
+        cx_norm = float((col_w * np.arange(thumb_w)).sum() / col_w.sum()) / max(1, thumb_w - 1)
+        x0 = int(round(cx_norm * w - crop_w / 2.0))
+        x0 = max(0, min(w - crop_w, x0))
+        return (x0, 0, x0 + crop_w, crop_h)
+    else:
+        row_w = weights.sum(axis=1)
+        # Slightly prefer upper-middle (head/face region) on vertical -> horizontal crops
+        cy_norm = float((row_w * np.arange(thumb_h)).sum() / row_w.sum()) / max(1, thumb_h - 1)
+        y0 = int(round(cy_norm * h - crop_h / 2.0))
+        y0 = max(0, min(h - crop_h, y0))
+        return (0, y0, crop_w, y0 + crop_h)
+
+
+def crop_pair_to_ratio(target_im, control_ims: list, target_ratio: float):
+    """Apply the EXACT same subject-aware crop box computed on `target_im` to
+    both `target_im` and every spatially-aligned control image in `control_ims`."""
+    box = smart_crop_box(target_im, target_ratio)
+    cropped_target = target_im.crop(box)
+    cropped_ctrls = []
+    for cim in control_ims:
+        if cim.size == target_im.size:
+            cropped_ctrls.append(cim.crop(box))
+        else:
+            sx = cim.width / target_im.width
+            sy = cim.height / target_im.height
+            cbox = (
+                int(round(box[0] * sx)), int(round(box[1] * sy)),
+                int(round(box[2] * sx)), int(round(box[3] * sy)),
+            )
+            cropped_ctrls.append(cim.crop(cbox))
+    return cropped_target, cropped_ctrls
+
+
+def apply_multi_aspect_crops(
+    dataset_dir: Path,
+    *,
+    control_dir: Path | None = None,
+    schedule: tuple[tuple[str, float | None, float], ...] = DEFAULT_ASPECT_SCHEDULE,
+    crop_controls: bool = True,
+) -> dict:
+    """In-place deterministic multi-aspect-ratio cropping for any Style Rush
+    dataset folder (`target`, `convert`, `ref_gen`, `ref_gen_styled`).
+
+    - For `convert`: pass `control_dir = dataset_dir / "control"` with
+      `crop_controls=True` so control and target stay 100% pixel-aligned.
+    - For `target`: leave `control_dir=None`.
+    - For `ref_gen` / `ref_gen_styled`: leave `crop_controls=False` (or
+      `control_dir=None`) so the target canvas varies across 16:9 / 1:1 / 3:4 /
+      9:16 while extracted reference sheets keep their natural proportions.
+    """
+    from PIL import Image
+
+    counts: dict[str, int] = {label: 0 for label, _, _ in schedule}
+    imgs = sorted(p for p in dataset_dir.iterdir()
+                  if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
+    for img_path in imgs:
+        label, ratio = pick_aspect_ratio(img_path.stem, schedule)
+        counts[label] = counts.get(label, 0) + 1
+        if ratio is None:
+            continue
+        with Image.open(img_path) as raw_tgt:
+            tgt_rgb = _to_rgb_on_white(raw_tgt)
+        ctrl_paths = []
+        ctrl_ims = []
+        if crop_controls and control_dir and control_dir.exists():
+            cand = control_dir / img_path.name
+            if not cand.exists():
+                for ext in IMAGE_EXTS:
+                    alt = control_dir / f"{img_path.stem}{ext}"
+                    if alt.exists():
+                        cand = alt
+                        break
+            if cand.exists():
+                ctrl_paths.append(cand)
+                with Image.open(cand) as raw_c:
+                    ctrl_ims.append(_to_rgb_on_white(raw_c))
+        cropped_tgt, cropped_ctrls = crop_pair_to_ratio(tgt_rgb, ctrl_ims, ratio)
+        cropped_tgt.save(img_path)
+        for cp, cim in zip(ctrl_paths, cropped_ctrls):
+            cim.save(cp)
+    return {"total": len(imgs), "by_aspect": counts}
+
+
+def apply_hybrid_convert_captions(convert_dir: Path, target_dir: Path, trigger: str,
+                                  *, ref: str = "<Picture 1>") -> dict:
+    """Rewrite `convert_dir/*.txt` using Style Rush v3 hybrid captions (50%
+    directional medium / 50% native MiniMax-H3-Image 3-part reusing Dataset 1
+    target captions from `.style_rush.json` / `.photo_boost.json` sources).
+    Zero API cost."""
+    source_map: dict[str, Path] = {}
+    for meta_name in (MANIFEST_NAME, ".photo_boost.json"):
+        mp = convert_dir / meta_name
+        if not mp.exists():
+            continue
+        try:
+            data = json.loads(mp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        entries = data.get("slots", data) if isinstance(data, dict) else {}
+        if isinstance(entries, dict):
+            for k, v in entries.items():
+                if isinstance(v, dict) and v.get("source"):
+                    source_map[k] = Path(v["source"])
+
+    imgs = sorted(p for p in convert_dir.iterdir()
+                  if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
+    n_3part, n_dir = 0, 0
+    for idx, img_path in enumerate(imgs):
+        stem = img_path.stem
+        scene_cap = None
+        src_p = source_map.get(stem)
+        if src_p is not None:
+            for cand_txt in (src_p.with_suffix(".txt"), target_dir / f"{src_p.stem}.txt"):
+                if cand_txt.exists():
+                    scene_cap = cand_txt.read_text(encoding="utf-8").strip()
+                    break
+        cap = convert_caption_hybrid(trigger, idx, scene_caption=scene_cap, ref=ref)
+        if "<Subject 1>" in cap:
+            n_3part += 1
+        else:
+            n_dir += 1
+        (convert_dir / f"{stem}.txt").write_text(cap + "\n", encoding="utf-8")
+    return {"total": len(imgs), "native_3part": n_3part, "directional": n_dir}
+
+
+def estimate_style_rush_cost(
+    n_images: int,
+    *,
+    include_chroma: bool = True,
+    convert_model: str = atlas.DEFAULT_CONVERT_MODEL,
+    margin: float = 0.15,
+) -> dict:
+    """Official Style Rush v3 dataset-build cost estimate (Atlas Cloud image
+    calls only; LLM caption/planning is near-zero or free with Anthropic BYOK).
+
+    Sizing ratios scale cleanly with the owner's dataset size `n_images`:
+      - D1 `target`:         `n_images` (0 image API calls)
+      - D2 `convert`:        ~75% of `n_images` (min 80, max 200) + ~10% chroma
+                             pairs (2 Flare calls per chroma pair)
+      - D3 `ref_gen`:        ~50% of `n_images` (min 50, max 130; avg 1.25 refs/item)
+      - D4 `ref_gen_styled`: mirrors D3 (~1.25 refs/item)
+    """
+    n = max(1, int(n_images))
+    price = float(atlas.model_spec(convert_model)["price"])
+    d2_std = min(200, max(80, int(round(n * 0.725))))
+    d2_chroma = min(20, max(10, int(round(n * 0.075)))) if include_chroma else 0
+    d3_items = min(130, max(50, int(round(n * 0.50))))
+    d3_refs = int(round(d3_items * 1.25))
+    d4_refs = d3_refs
+    total_calls = d2_std + (d2_chroma * 2) + d3_refs + d4_refs
+    est_usd = round(total_calls * price, 2)
+    cap_usd = round(est_usd * (1.0 + margin), 2)
+    return {
+        "n_images": n,
+        "convert_model": convert_model,
+        "price_per_call_usd": price,
+        "d1_target": n,
+        "d2_convert_standard": d2_std,
+        "d2_convert_chroma": d2_chroma,
+        "d2_convert_total": d2_std + d2_chroma,
+        "d3_ref_gen_items": d3_items,
+        "d4_ref_gen_styled_items": d3_items,
+        "total_image_api_calls": total_calls,
+        "estimated_usd": est_usd,
+        "recommended_budget_cap_usd": cap_usd,
+        "multi_aspect_crops_usd": 0.0,
+        "hybrid_captions_usd": 0.0,
     }

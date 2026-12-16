@@ -1,99 +1,120 @@
-# Style Rush conversion styles, one per line. Blank lines and '#' comments are ignored.
+# Style Rush v3 Official conversion styles, one per line. Blank lines and '#' comments are ignored.
 #
-# Every entry forces a RADICAL transformation of 3D depth, geometry, anatomy,
-# silhouette and construction — never a subtle brush, pencil or anime filter.
-# Group A (36 entries, guaranteed >=50% of all conversions by style_rush.py)
-# covers Minecraft, voxel, Roblox, toy bricks, low poly, Blender viewport and
-# retro 3D geometry. Group B (36 entries) covers ultra-simple/exaggerated 2D
-# cartoons, physical toys/clay/crafts, live-action photography and extreme
-# pixel/mosaic distortions.
+# Balanced 5-category pool (100 distinct styles), stratified by style_rush.py:
+#   - photo         (25%): live-action cinema, DSLR, 35mm, studio, street, documentary, cosplay
+#   - other_anime   (20%): modern cel-shaded TV anime, manhwa/webtoon, 3D gacha anime, 90s OVA, manga ink
+#   - 3d_cgi        (20%): UE5 PBR, Blender Cycles, AAA RPG, Pixar 3D, clay/mesh viewports, low-poly, retro 3D
+#   - cartoon_voxel (20%): Western 2D cartoons, comic books, claymation, plush/vinyl toys, Minecraft/Roblox/voxel
+#   - traditional   (15%): oil impasto, classical oil, ukiyo-e, watercolor, acrylic, linocut, mosaic, glass
 #
-# No entry names a colour, palette, light or mood (the wrapper pins colours
-# and lighting, and MKL colour matching pulls the palette back), and no entry
-# adds borders, frames or extra scene elements.
+# Strict invariant: NO entry names a colour, palette, light, mood, degradation, border or extra element.
 
-# -- Group A: Minecraft and voxel worlds (12) ------------------------------------
-Minecraft survival screenshot: every character built from rigid cubic head, rectangular torso and blocky limbs, chunky 16x16 pixel block textures, grid-aligned cubic terrain and trees
-Minecraft animated machinima render: blocky cubic characters with hinged rectangular arms and legs, crisp pixelated square block surfaces, beveled voxel edges, cubic environment
-Minecraft miniature diorama: tiny cubic block characters with square faces and stubby rectangular limbs, stacked textured voxel cubes forming every prop and surface
-Minecraft flat-shaded promo art: smooth untextured cubic characters with sharp 90-degree edges, solid rectangular torsos and square heads, geometric block architecture
-Minecraft isometric village build: blocky square-headed figures made of stacked rectangular prisms, coarse pixelated tile faces, stair-stepped cubic hills and foliage
-chunky voxel adventure game: every person, prop and tree constructed out of visible tiny 3D cubes on a strict voxel grid, stair-stepped diagonals and blocky silhouettes
-MagicaVoxel sculpted diorama: miniature 3D voxel figures with blocky rounded-edge cubes, stepped voxel hair and clothes, dense micro-cube scenery
-Cube World retro voxel RPG: simplified blocky characters assembled from smooth solid-colored cubes, rectangular limbs, chunky stacked-cube terrain and objects
-Crossy Road blocky arcade voxel: squat boxy characters with square heads and tiny cube feet, crisp geometric voxel blocks for every prop and ground tile
-Minecraft paper-craft block figures: rigid folded cubic heads and rectangular box bodies, sharp box seams, coarse pixelated square grid surfaces
-Voxel sandbox builder game: stylized blocky avatars made of coarse stepped cubes, flat square faces with minimal pixel eyes, blocky terraced scenery
-Minecraft Dungeons chunky 3D blocks: sturdy cubic characters with oversized square heads, thick blocky limbs, chunky beveled voxel props and ground
+# -- Category: photo (25) --------------------------------------------------------
+photorealistic live-action movie still: real human actors with realistic adult anatomy, natural skin pores, real stitched fabric costumes and physical sets captured on cinema camera
+amateur cosplay convention photograph: real people wearing handmade cloth costumes and synthetic wigs, real foam props, candid DSLR snapshot with natural lens depth
+candid 35mm analog film photograph: real human beings with natural ordinary proportions, real physical environments, authentic fabric folds and realistic optical depth
+documentary handheld video still: real people in physical locations with natural human faces, unstylized real-world body proportions and realistic camera perspective
+stage theater live performance photo: real costumed actors on a physical painted theater set with real wooden props and natural stage camera perspective
+DSLR travel architecture photograph: real weathered stone and wood masonry, real foliage, authentic physical skies and crisp optical lens perspective
+indoor podcast studio DSLR photograph: real human speakers with lifelike facial geometry, fine hair strands, tangible microphones, real wood furniture and shallow depth of field
+prestige fantasy TV series live-action still: real actors dressed in weathered leather and wool garments inside authentic medieval stone rooms captured on anamorphic cinema lenses
+everyday smartphone candid photograph: unedited handheld phone camera shot of real people in real rooms with ordinary proportions and authentic surface textures
+urban street photography on 50mm lens: candid real pedestrians, weathered brick and pavement textures, authentic wrinkled clothes and natural optical bokeh
+editorial fashion magazine portrait photo: real human models with tangible skin texture, tailored stitched fabrics, natural hair strands and crisp studio camera optics
+wildlife and landscape nature documentary photo: razor-sharp real leaves, bark, water ripples, rocks and living creatures photographed through a telephoto camera lens
+European period drama film still: real live-action performers in tailored linen and wool attire standing in physical historic interiors photographed on 35mm cinema stock
+raw photojournalism reportage photograph: unposed real human expressions, authentic everyday clothing, tangible physical environments and realistic wide-angle camera optics
+architectural real-estate interior photograph: real plastered walls, hardwood grain, woven rugs, glass reflections and true rectilinear wide-angle camera geometry
+studio portrait headshot photograph: real human subject with authentic facial asymmetry, natural eyebrows, realistic eyelashes, woven collar texture and 85mm lens compression
+outdoor sports action DSLR photograph: real human athletes frozen mid-motion with authentic muscle tension, creased technical fabric and crisp telephoto lens separation
+historical reenactment outdoor photograph: real people wearing hand-forged armor and homespun cloth in real grassy meadows photographed with a modern mirrorless camera
+artisan workshop documentary photograph: real human hands working with physical leather, wood, glass jars and metal tools captured on a medium-format camera
+independent cinema close-up film still: real actors with natural subtle skin imperfections, authentic eye reflections and real-world hair strands on 35mm film
+coastal travel documentary photograph: real weathered stone bridges, churning physical water, real birds in flight and tactile rock faces captured on DSLR
+botanical garden macro photograph: real organic plant stems, veined leaves, rough wooden bark and tactile natural textures shot with a shallow-focus macro lens
+real-world culinary editorial photograph: tangible ceramic dishes, woven linen cloth, real wood grain and authentic food surfaces shot on a digital SLR camera
+concert and backstage documentary photograph: real musicians and bystanders in candid poses with authentic wrinkled jackets and tactile stage equipment
+real-world museum gallery photograph: real visitors and physical stone sculptures, aged timber beams and authentic architectural materials captured on a mirrorless digital sensor
 
-# -- Group A: Roblox and toy-brick avatars (12) ----------------------------------
-classic Roblox R6 game screenshot: blocky toy-like avatars with cylindrical heads, flat decal faces, sharp rectangular torsos and rigid stud-covered plastic limbs
-Roblox R15 adventure game render: stylized jointed blocky plastic avatars with boxy shoulders, cylindrical heads, smooth glossy plastic parts and chunky geometric props
-old-school 2010 Roblox studio build: crude glossy plastic blocks covered in circular studs, boxy R6 figures with simple printed smiley faces, geometric primitive buildings
-Roblox roleplay game screenshot: smooth plastic blocky avatars with rounded-corner rectangular limbs, simple painted decal eyes, low-detail geometric scenery
-Roblox obby platformer render: simplified boxy plastic figures with cylindrical heads and flat cartoon face decals, chunky smooth-plastic geometric blocks and platforms
-Roblox chibi blocky avatar: squat short-legged blocky plastic characters with oversized cylindrical heads, stubby rectangular arms, smooth molded plastic surfaces
-Roblox anime-fighter blocky game: boxy R15 plastic avatars with simplified spiky geometric hair meshes, flat decal faces, chunky low-detail plastic outfits and props
-Roblox studio showcase scene: characters as rigid jointed plastic block toys with cylindrical heads and boxy torsos, world built from smooth plastic wedges and cylinders
-plastic interlocking brick minifigures: characters as tiny plastic figures with cylindrical heads, C-shaped claw hands and short hinged legs, scenery built from studded bricks
-toy brick stop-motion film: glossy molded plastic minifigures with printed faces and rigid blocky bodies, every prop and surface assembled from studded interlocking bricks
-Duplo oversized toddler brick figures: extra-chunky rounded plastic block figures with huge cylindrical heads, stubby arms, giant smooth studded plastic blocks
-Playmobil molded plastic toy set: stiff smooth plastic figures with round heads, U-shaped grip hands, fixed molded hairpieces and chunky plastic miniature props
+# -- Category: other_anime (20) --------------------------------------------------
+modern glossy cel-shaded TV anime: sharp vector-clean anime outlines, crisp two-step hard cel shadows, large angular high-detail eyes and polished digital anime rendering
+Korean webtoon manhwa digital comic: tall slender manhwa proportions, razor-sharp digital ink contours, smooth airbrushed skin gradients and polished vertical-scroll illustration
+3D cel-shaded anime gacha RPG screenshot: smooth 3D anime character meshes with crisp toon-ramp shading, clean geometric hair ribbons and stylized game-engine environments
+1980s retro Japanese OVA cel anime: hand-inked animation cels with classic sharp cheekbones, feathery layered hair spikes, crisp hard-edged shadows and vintage cel anatomy
+1990s shonen action TV anime: bold angular jawlines, dramatic spiky hair silhouettes, strong thick contour strokes and classic hand-painted cel character design
+gritty seinen manga ink illustration: dense fine crosshatched dip-pen linework, sharp anatomical realism blended with manga faces, screen-tone dot shading and textured ink strokes
+modern light-novel cover digital illustration: hyper-detailed layered anime hair strands, delicate thin linework, soft painterly airbrush volume and stylized jewel-like anime eyes
+bold angular avant-garde action anime: heavily stylized sharp geometric silhouettes, exaggerated dynamic limb proportions, thick expressive brush outlines and flat graphic fills
+semi-realistic digital fantasy concept art: painterly digital brushwork with visible textured brush edges, realistic human proportions and sculpted three-dimensional rendered volumes
+classic 1970s shojo manga illustration: elongated slender limbs, enormous starry multi-layered eyes, flowing ribbon-like hair locks and delicate fine quill-pen linework
+chibi super-deformed anime mascot illustration: two-head-tall rounded proportions, oversized spherical heads, giant expressive anime eyes, tiny mitten hands and clean bold contours
+stylized urban punk JRPG character art: crisp high-contrast graphic ink outlines, sharp angular hairstyles, flat graphic shading planes and bold stylized anatomy
+modern Chinese donghua 3D anime film: sleek high-detail 3D animated character faces, flowing simulated silk fabrics, fine sculpted hair strands and glossy stylized rendering
+minimalist flat indie anime music-video art: clean uniform thin pen lines, ultra-simplified facial features, flat solid color blocks and crisp modern graphic composition
+painted storybook watercolor anime film: loose soft hand-brushed pigment edges, organic wobbly ink contours, gentle simplified faces and soft handmade storybook texture
+classic arcade 2D fighting-game character art: muscular heroic anime proportions, thick tapered ink outlines, sharp geometric cel highlights and crisp comic-style contours
+thick-line stylized Saturday-morning anime-fusion: chunky tapered outer contours, sharp geometric hair clumps, simplified blocky hands and bold flat graphic shadow shapes
+digital gouache fantasy character illustration: opaque matte digital brush strokes, soft blended facial planes, painterly cloth folds and semi-stylized fantasy proportions
+retro 2000s visual-novel CG illustration: smooth clean digital airbrush shading, tall slender character faces, crisp thin anime outlines and glossy hair highlight bands
+woodcut-inspired Japanese ink anime illustration: thick sweeping calligraphy brush outlines, expressive tapered strokes, graphic flat shading shapes and stylized traditional forms
 
-# -- Group A: Low poly, Blender viewport and retro 3D geometry (12) --------------
+# -- Category: 3d_cgi (20) -------------------------------------------------------
+Unreal Engine 5 photorealistic 3D render: high-polygon PBR materials, physically accurate skin shaders, detailed woven cloth geometry and realistic ray-traced surface reflections
+Blender Cycles photorealistic 3D scene: physically based metallic and stone roughness, realistic chamfered edges, real-world material micro-detail and optical camera depth
+Hollywood VFX photorealistic creature CGI: hyper-detailed sculpted 3D scales, leather, stone and fine hair grooms rendered with cinematic path-traced surface shading
+modern AAA RPG 3D gameplay screenshot: realistic high-poly 3D character models with PBR armor, cloth and skin shaders, sculpted environment meshes and volumetric depth
+stylized 3D animated feature film CGI: appealing rounded 3D character proportions, large expressive sculpted eyes, soft clay-like hair clumps and tactile cloth shaders
 Blender solid-mode viewport render: faceted untextured clay-like 3D polygon models with visible sharp flat faces, rigid geometric silhouettes and zero painted surface detail
 Blender viewport mesh-edge-overlay preview: low-poly geometric 3D meshes with visible triangular polygon edges, flat-shaded facets and stiff unsubdivided character forms
 Blender beginner blockout sculpture: characters and props assembled from crude basic 3D primitives like spheres, cylinders, cones and boxes, smooth untextured clay surfaces
+ZBrush digital clay sculpt preview: smooth sculpted matcap clay geometry with visible clay-buildup brush marks, chiseled anatomy planes and crisp sculpted folds
 flat-shaded low poly 3D game: every character, face and object reduced to coarse angular triangular facets with sharp hard edges and zero textures
 ultra-low-poly geometric diorama: paper-thin faceted crystal-like polygon figures with sharp triangular limbs, simplified angular faces and crisp flat-shaded triangles
 PlayStation 1 era 3D game: chunky coarse faceted polygons, blocky mitten hands, jagged unsmoothed joints and stretched low-resolution pixel textures
-Nintendo 64 era 3D adventure game: sharp angular low-poly character models with pointy geometric noses and hair, flat gouraud-shaded polygons and coarse low-res vertex textures
+Nintendo 64 era 3D adventure game: sharp angular low-poly character models with pointy geometric noses and hair, flat gouraud-shaded polygons and coarse vertex geometry
 early 2000s budget CGI TV show: stiff shiny plastic 3D models built from simple tubes and spheres, rigid doll-like faces, smooth airbrushed primitive geometry
-1990s VRML 3D web world: crude low-polygon geometric avatars made of simple cylinders and boxes, flat-colored faceted surfaces, sharp angular props
+1990s VRML 3D web world: crude low-polygon geometric avatars made of simple cylinders and boxes, flat-colored faceted surfaces and sharp angular props
 Dreamcast arcade 3D fighter: chunky angular mid-poly character models with boxy hands, bold flat-shaded muscle planes and crisp geometric silhouettes
-geometric origami 3D polyhedra: every figure and object reduced to crisp folded flat-faceted geometric polygons with sharp creased edges
 CAD industrial 3D preview render: rigid smooth-plastic solid geometry with sharp mechanical bevels, simplified mannequin proportions and flat matte untextured surfaces
+hyper-realistic painted collectible resin statue: physical sculpted polystone figurine with fine cast fabric folds, subtle seam lines and studio macro camera focus
+3D miniature tabletop wargaming diorama: hand-painted sculpted miniature figures on textured sculpted terrain with chunky hero-scale proportions and matte acrylic surfaces
+geometric origami 3D polyhedra: every figure and object reduced to crisp folded flat-faceted geometric polygons with sharp creased edges
 
-# -- Group B: Simple and exaggerated 2D cartoons (14) ----------------------------
+# -- Category: cartoon_voxel (20) ------------------------------------------------
+Minecraft survival screenshot: every character built from rigid cubic head, rectangular torso and blocky limbs, chunky 16x16 pixel block textures, grid-aligned cubic terrain and trees
+Minecraft animated machinima render: blocky cubic characters with hinged rectangular arms and legs, crisp pixelated square block surfaces, beveled voxel edges and cubic scenery
+MagicaVoxel sculpted diorama: miniature 3D voxel figures with blocky rounded-edge cubes, stepped voxel hair and clothes, dense micro-cube scenery
+Crossy Road blocky arcade voxel: squat boxy characters with square heads and tiny cube feet, crisp geometric voxel blocks for every prop and ground tile
+classic Roblox R6 game screenshot: blocky toy-like avatars with cylindrical heads, flat decal faces, sharp rectangular torsos and rigid stud-covered plastic limbs
+Roblox R15 adventure game render: stylized jointed blocky plastic avatars with boxy shoulders, cylindrical heads, smooth glossy plastic parts and chunky geometric props
+plastic interlocking brick minifigures: characters as tiny plastic figures with cylindrical heads, C-shaped claw hands and short hinged legs, scenery built from studded bricks
+toy brick stop-motion film: glossy molded plastic minifigures with printed faces and rigid blocky bodies, every prop and surface assembled from studded interlocking bricks
 1930s rubber-hose cartoon: boneless bendy tube limbs, round bean-shaped bodies, pie-cut eyes, circular heads, thick uniform ink outlines and flat fills
 modern flat geometric TV cartoon: ultra-simplified geometric shapes, tiny dot eyes, skinny noodle arms and legs, thick uniform outlines and zero shading
 1990s angular geometric TV cartoon: heads and bodies built from sharp trapezoids and rectangles, extreme tiny waists or giant square chests, bold flat graphic shapes
 construction-paper cutout cartoon: characters assembled from flat cut paper circles, ovals and rectangles, stiff hinged limbs, round white eyes with dot pupils
 adult animated sitcom cartoon: simplified round bulging eyes, pronounced overbite mouths, four-fingered hands, flat unshaded shapes and thin even outlines
 early 2000s Flash vector web cartoon: oversized simple geometric heads, stiff puppet-rigged limbs, crisp thin vector outlines and completely flat color fills
-UPA mid-century flat cartoon: sharply abstracted angular geometric figures, flattened space with zero realistic depth, minimal simplified faces and flat fills
-minimalist flat vector pictogram illustration: Corporate Memphis exaggerated geometric proportions, tiny heads on huge swooping rounded limbs, no outlines and flat fills
-chibi super-deformed two-head-tall cartoon: giant spherical heads taking half the height, tiny stubby bodies, mitten hands, huge simple dot or oval eyes
-MS Paint clumsy mouse drawing: jagged aliased pixel lines, awkward uneven stick-like proportions, crude scribbled faces and flat paint-bucket fills
-child's naive crayon drawing: wobbly uneven lines, simplified stick-and-circle figures with giant round heads, clumsy proportions and waxy rough strokes
-amateur ballpoint doodle on notebook paper: lopsided clumsy proportions, shaky uncertain pen outlines, oversimplified cartoon faces and rough scribble fills
-exaggerated newspaper caricature: enormous bulbous heads with oversized facial features perched on tiny spindly bodies, bold looping ink contours
-underground rubbery comix: lumpy bulbous distorted anatomy, huge clumsy feet and hands, thick wobbly outlines and heavy graphic ink hatching
-
-# -- Group B: Physical toys, claymation and crafted 3D objects (10) --------------
+Franco-Belgian ligne claire comic book: crisp uniform weight black ink lines, simplified expressive European comic faces, flat clean fills and precise architectural linework
+American superhero comic book illustration: heroic exaggerated comic anatomy, heavy spotted ink shadows, bold dynamic feathering lines and classic graphic comic contours
 claymation stop-motion animation: chunky hand-sculpted plasticine figures with visible fingerprints and tool marks, thick rounded stubby limbs and handmade miniature sets
 Funko vinyl bobblehead figurine: oversized square boxy vinyl heads, tiny stubby bodies, flat black bead eyes, no mouths and glossy molded plastic surfaces
-designer art vinyl toy: plump rounded egg-shaped bodies, giant minimalist heads with dot eyes, stubby arms and smooth glossy molded vinyl
 stuffed plush fabric toys: squishy rounded soft cloth figures with visible stitched seams, sewn button eyes, plump stubby limbs and fuzzy fabric texture
-amigurumi yarn crochet dolls: round stuffed figures crocheted from thick yarn with visible knitted stitch rows, bead eyes and chunky tubular limbs
-needle-felted wool miniature figures: fuzzy soft sculpted wool creatures with blobby rounded proportions, tiny bead eyes and fibrous felted surfaces
-articulated plastic action figures: stiff molded plastic toys with visible ball-and-hinge shoulder and elbow joints, seam lines and sculpted plastic hair
-hand-carved wooden peg dolls: turned cylindrical wood bodies with chiselled flat planes, visible wood grain, jointed wooden limbs and simple painted dot faces
-glossy glazed ceramic figurines: chunky smooth rounded porcelain-like sculptures with thick simplified folds, fused limbs and shiny kiln-glazed surfaces
-folded papercraft diorama: characters and scenery constructed from glued flat paper triangles and boxes with crisp folds, visible paper tabs and layered depth
-
-# -- Group B: Real-world photography and live action (5) -------------------------
-photorealistic live-action movie still: real human actors with realistic adult anatomy, natural skin pores, real stitched fabric costumes and physical sets captured on cinema camera
-amateur cosplay convention photograph: real people wearing handmade cloth costumes and synthetic wigs, real foam props, candid DSLR snapshot with natural lens depth
-candid 35mm analog film photograph: real human beings with natural ordinary proportions, real physical environments, authentic fabric folds and fine photographic film grain
-documentary handheld video still: real people in physical locations with natural human faces, unstylized real-world body proportions and realistic camera perspective
-stage theater live performance photo: real costumed actors on a physical painted theater set with real wooden props and natural stage camera perspective
-
-# -- Group B: Pixel art, mosaic and extreme graphic distortions (7) --------------
-8-bit NES retro pixel art: ultra-low-resolution chunky square pixels, tiny squat blocky character sprites, hard aliased stair-step edges and minimal pixel faces
 16-bit SNES pixel art sprite: crisp low-resolution pixel grid, stocky simplified game-sprite proportions, hard aliased pixel outlines and dithered pixel shading
+
+# -- Category: traditional (15) --------------------------------------------------
+thick impasto oil painting on canvas: heavy visible palette-knife oil ridges, expressive swirling thick brush strokes and chunky textured canvas weave
+classical European Renaissance oil painting: smooth layered oil glazes on woven linen canvas, classical anatomical modeling, soft painterly contours and traditional fine-art brushwork
+traditional Japanese ukiyo-e woodblock print: carved woodblock outline textures, flat layered mineral ink areas on aged washi paper and classical flattened spatial perspective
+loose wet-on-wet watercolor on rough paper: translucent fluid pigment washes, blooming watercolor edges, visible cold-press cotton paper grain and delicate pencil underdrawing
+textured acrylic painting on rough canvas: bold expressive opaque brush dabs, visible bristle tracks, layered painterly shapes and traditional canvas surface tooth
+traditional matte gouache editorial illustration: flat velvety opaque paint strokes, simplified geometric planes, crisp painted edges and tactile paper grain
+bold woodblock linocut print: chunky hand-carved gouge marks, heavily simplified thick-outlined geometric shapes, flat stamped ink areas and zero delicate detail
+soft chalk pastel drawing on toothy paper: powdery dry pigment strokes, softly smudged edges, visible textured paper grain and expressive hand-drawn contours
+layered colored-pencil illustration on paper: fine directional waxy pencil hatch strokes, delicate hand-drawn outlines and visible paper tooth texture
+traditional ink-and-wash brush painting: fluid sweeping wet brush strokes, expressive calligraphic outlines, organic tapered washes and rice-paper texture
 stained glass cathedral window: thick black lead cames dividing every figure, face and background into flat geometric cut-glass shards with zero depth
 ancient Roman stone tile mosaic: every form built strictly from chunky square stone tesserae tiles separated by visible mortar gaps, flattened geometric faces
 cross-stitch embroidery sampler: every character and object stitched as tiny X-shaped thread crosses on a rigid square woven cloth grid
 analytical cubist geometric painting: faces, bodies and objects shattered into overlapping flat angular shards and tilted geometric planes seen from multiple angles
-bold woodblock linocut print: chunky hand-carved gouge marks, heavily simplified thick-outlined geometric shapes, flat stamped ink areas and zero delicate detail
+medieval illuminated manuscript painting: flat stylized medieval proportions, crisp quill outlines, flattened architectural perspective and textured parchment grain

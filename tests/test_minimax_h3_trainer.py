@@ -91,15 +91,18 @@ class TestH3MultiRefItems(unittest.TestCase):
 
 
 class TestH3StyleRushStratificationAndRefDataset(unittest.TestCase):
-    def test_at_least_half_of_conversions_are_blocky_and_quarter_minecraft_roblox(self):
-        imgs = [Path(f"/ds/img_{i:03d}.jpg") for i in range(240)]
-        prompts = sr.load_style_prompts()
-        plan = sr.plan_attempts(imgs, prompts, 240)[:240]
-        blocky_n = sum(1 for a in plan if sr.is_blocky_prompt(a["style"]))
-        mc_rb_n = sum(1 for a in plan if any(k in a["style"].lower()
-                                             for k in ("minecraft", "roblox", "voxel", "brick", "duplo", "playmobil")))
-        self.assertGreaterEqual(blocky_n / len(plan), 0.50)
-        self.assertGreaterEqual(mc_rb_n / len(plan), 0.25)
+    def test_balanced_five_category_style_rush_v3_stratification(self):
+        from collections import Counter
+        from trainero.style_rush import load_style_prompts, plan_attempts
+        prompts = load_style_prompts()
+        imgs = [Path(f"/ds/img_{i:03d}.png") for i in range(120)]
+        plan = plan_attempts(imgs, prompts, 120)[:120]
+        cats = Counter(a["category"] for a in plan)
+        self.assertEqual(cats["photo"], 30)          # 25%
+        self.assertEqual(cats["other_anime"], 24)    # 20%
+        self.assertEqual(cats["3d_cgi"], 24)         # 20%
+        self.assertEqual(cats["cartoon_voxel"], 24)  # 20%
+        self.assertEqual(cats["traditional"], 18)    # 15%
 
     def test_captions_for_h3_picture_tags(self):
         self.assertEqual(sr.convert_caption_ref("ohmyloven style"),

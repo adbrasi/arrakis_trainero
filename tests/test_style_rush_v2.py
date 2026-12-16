@@ -55,11 +55,11 @@ class TestStyleRushV2(unittest.TestCase):
 
     def test_weights_sum_to_one_and_five_epochs(self):
         self.assertAlmostEqual(sum(sr.STYLE_RUSH_WEIGHTS.values()), 1.0)
-        self.assertEqual(sr.STYLE_RUSH_WEIGHTS["target"], 0.30)
-        self.assertEqual(sr.STYLE_RUSH_WEIGHTS["convert"], 0.30)
-        self.assertEqual(sr.STYLE_RUSH_WEIGHTS["ref_gen"], 0.20)
-        self.assertEqual(sr.STYLE_RUSH_WEIGHTS["ref_gen_styled"], 0.20)
-        self.assertEqual(sr.STYLE_RUSH_EPOCHS, 5)
+        self.assertEqual(sr.STYLE_RUSH_WEIGHTS["target"], 0.35)
+        self.assertEqual(sr.STYLE_RUSH_WEIGHTS["convert"], 0.35)
+        self.assertEqual(sr.STYLE_RUSH_WEIGHTS["ref_gen"], 0.15)
+        self.assertEqual(sr.STYLE_RUSH_WEIGHTS["ref_gen_styled"], 0.15)
+        self.assertEqual(sr.STYLE_RUSH_EPOCHS, 10)
 
     def test_build_ref_gen_and_styled_end_to_end_with_resume_and_budget(self):
         with tempfile.TemporaryDirectory() as td:
